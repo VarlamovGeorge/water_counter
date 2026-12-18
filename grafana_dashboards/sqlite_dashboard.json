@@ -231,7 +231,8 @@
           "calcs": [
             "max",
             "min",
-            "mean"
+            "mean",
+            "sum"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -419,7 +420,8 @@
           "calcs": [
             "max",
             "min",
-            "mean"
+            "mean",
+            "sum"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -517,8 +519,8 @@
         "legend": {
           "calcs": [
             "max",
-            "min",
-            "mean"
+            "mean",
+            "sum"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -527,15 +529,13 @@
         "orientation": "auto",
         "showValue": "always",
         "stacking": "none",
-        "text": {
-          "valueSize": 27
-        },
+        "text": {},
         "tooltip": {
           "mode": "multi",
           "sort": "none"
         },
         "xField": "DATE",
-        "xTickLabelRotation": 0,
+        "xTickLabelRotation": 45,
         "xTickLabelSpacing": 0
       },
       "targets": [
@@ -616,8 +616,8 @@
         "legend": {
           "calcs": [
             "max",
-            "min",
-            "mean"
+            "mean",
+            "sum"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -626,15 +626,13 @@
         "orientation": "auto",
         "showValue": "always",
         "stacking": "none",
-        "text": {
-          "valueSize": 27
-        },
+        "text": {},
         "tooltip": {
           "mode": "multi",
           "sort": "none"
         },
         "xField": "DATE",
-        "xTickLabelRotation": 0,
+        "xTickLabelRotation": 45,
         "xTickLabelSpacing": 0
       },
       "targets": [
@@ -809,7 +807,7 @@
       "options": {
         "barRadius": 0.05,
         "barWidth": 0.97,
-        "colorByField": "COLD",
+        "colorByField": "HOT",
         "groupWidth": 0.7,
         "legend": {
           "calcs": [
@@ -841,10 +839,10 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/2635200000 AS INT)\nHAVING UNIX_DATE >= ($__to-15811200000) AND UNIX_DATE <= $__to;",
+          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS HOT\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/2635200000 AS INT)\nHAVING UNIX_DATE >= ($__to-15811200000) AND UNIX_DATE <= $__to;",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/2635200000 AS INT)\nHAVING UNIX_DATE >= ($__to-15811200000) AND UNIX_DATE <= $__to;",
-          "refId": "Cold",
+          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS HOT\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/2635200000 AS INT)\nHAVING UNIX_DATE >= ($__to-15811200000) AND UNIX_DATE <= $__to;",
+          "refId": "Hot",
           "timeColumns": [
             "time",
             "ts"
@@ -1027,8 +1025,7 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
-                "value": null
+                "color": "green"
               }
             ]
           },
@@ -1110,6 +1107,6 @@
   "timezone": "browser",
   "title": "Water consumption bars",
   "uid": "qJV9WJRgz",
-  "version": 34,
+  "version": 36,
   "weekStart": ""
 }
