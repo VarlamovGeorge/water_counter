@@ -1,0 +1,131 @@
+from contextlib import closing
+from datetime import datetime
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from telegram.error import Forbidden
+
+from python_bot.bot import WaterBot
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMA = (ROOT / "database/schema.sql").read_text("utf-8")
+
+
+class BotTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "meters.db"
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executescript(SCHEMA)
+            db.executemany("INSERT INTO SUBSCRIBERS(ID) VALUES (?)", [(1,), (2,), (3,)])
+            db.executemany("INSERT INTO WATER(DATE, TYPE, VALUE) VALUES (?, ?, ?)", [
+                ("2026-01-19T23:59:00.000Z", 1, 120),
+                ("2026-01-19T23:59:00.000Z", 2, 150),
+            ])
+        self.cfg = SimpleNamespace(
+            DB_PATH=self.path, ALLOWED_CHAT_IDS=[1, 2, 4], API_KEY="123:fake",
+            SEND_UPDATE_DAYS_LIST=[20, 21, 22, 23], SEND_UPDATE_HOUR=0,
+            HEALTH_CHECK_TIME_SEC=21600, HEALTH_CHECK_DELAY_THRESHOLD=7200,
+        )
+        self.service = WaterBot(self.cfg)
+        self.context = SimpleNamespace(bot=AsyncMock())
+        self.send = self.context.bot.send_message
+        self.clock = patch("python_bot.bot.local_now", return_value=datetime(2026, 1, 20))
+        self.now = self.clock.start()
+        self.addCleanup(self.clock.stop)
+
+    def update(self, chat, text="/consumption"):
+        return SimpleNamespace(
+            effective_chat=SimpleNamespace(id=chat),
+            effective_message=SimpleNamespace(text=text, reply_text=AsyncMock()),
+            callback_query=SimpleNamespace(from_user=SimpleNamespace(id=chat),
+                                           data=text, answer=AsyncMock(), edit_message_text=AsyncMock()),
+        )
+
+    def recipients(self):
+        return [call.kwargs["chat_id"] for call in self.send.await_args_list]
+
+    def test_check_from_another_directory(self):
+        settings = self.path.with_name("settings.py")
+        settings.write_text((ROOT / "python_bot/settings.example.py").read_text("utf-8")
+                            + f"\nAPI_KEY='123:fake'\nDB_PATH={str(self.path)!r}\n", "utf-8")
+
+        def check():
+            return subprocess.run(
+                [sys.executable, "-B", str(ROOT / "python_bot/bot.py"), "--check"],
+                cwd=self.path.parent, capture_output=True,
+                env=dict(os.environ, WATER_BOT_CONFIG=str(settings)))
+
+        with closing(self.service.connect()) as db:
+            db.execute("DROP TABLE REMINDER_CONFIRMATIONS")
+            self.assertNotEqual(check().returncode, 0)
+            db.executescript(SCHEMA)
+            db.executescript(SCHEMA)
+        result = check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.service.subscribers(), [1, 2])
+        self.assertEqual(self.service.subscribers("2026-01"), [1, 2])
+
+    async def test_daily_reminders_and_persistent_confirmation(self):
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1, 2])
+        await self.service.confirm(self.update(1, "sent|2026-01|1"), self.context)
+        await self.service.confirm(self.update(2, "sent|2026-01|0"), self.context)
+        self.service = WaterBot(self.cfg)
+        self.now.return_value = datetime(2026, 1, 21)
+        self.send.reset_mock()
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [2])
+        self.now.return_value = datetime(2026, 2, 20)
+        await self.service.confirm(self.update(2, "sent|2026-01|1"), self.context)
+        self.send.reset_mock()
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1, 2])
+
+    async def test_one_failed_chat_does_not_block_others(self):
+        self.send.side_effect = [Forbidden("blocked"), None, Forbidden("blocked"), None]
+        with self.assertLogs(level="WARNING"):
+            await self.service.remind(self.context)
+            self.now.return_value = datetime(2026, 1, 25)
+            await self.service.remind(self.context)
+            await self.service.check_health(self.context)
+        self.assertEqual(self.recipients(), [1, 2, 1, 2])
+
+    async def test_private_access_and_no_broadcast_on_manual_request(self):
+        for chat, text in [(3, "/consumption"), (3, "Week"), (5, "/subscribe"), (4, "Month")]:
+            update = self.update(chat, text)
+            await self.service.command(update, self.context)
+            reply = update.effective_message.reply_text.await_args.args[0]
+            self.assertTrue("закрыт" in reply or "/subscribe" in reply)
+        update = self.update(4, "/subscribe")
+        await self.service.command(update, self.context)
+        self.assertEqual(self.service.subscribers(), [1, 2, 4])
+        update = self.update(4)
+        await self.service.command(update, self.context)
+        self.assertIn("120 л", update.effective_message.reply_text.await_args.args[0])
+        self.send.assert_not_awaited()
+
+    async def test_missing_readings_and_real_job_queue(self):
+        with closing(self.service.connect()) as db, db:
+            db.execute("DELETE FROM WATER")
+        with self.assertLogs(level="WARNING"):
+            await self.service.remind(self.context)
+        self.send.assert_not_awaited()
+        await self.service.check_health(self.context)
+        self.assertEqual(self.recipients(), [1, 2])
+        app = self.service.application()
+        self.assertEqual(len(app.job_queue.jobs()), 2)
+        await app.job_queue.start()
+        try:
+            self.assertTrue(app.job_queue.scheduler.running)
+        finally:
+            await app.job_queue.stop()

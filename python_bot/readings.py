@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from datetime import datetime, timedelta
+from pathlib import Path
 import sqlite3
 from typing import NamedTuple
 
@@ -28,7 +29,8 @@ def _latest(db, water_type, when):
 def get_water(db_path, when, days=0):
     """Return cold and hot readings or deltas. Missing endpoints yield None."""
     readings = []
-    with closing(sqlite3.connect(db_path)) as db:
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("BEGIN")
         for water_type in (1, 2):
             current = _latest(db, water_type, when)
