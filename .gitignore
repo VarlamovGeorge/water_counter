@@ -1,4 +1,5 @@
 old_docs/
+docs/local-installation.md
 python_bot/settings.py
 flows_cred.json
 *.db-journal
