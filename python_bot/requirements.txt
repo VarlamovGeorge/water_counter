@@ -1,2 +1,2 @@
-pytz
-python-telegram-bot
+pytz==2022.7
+python-telegram-bot==13.15

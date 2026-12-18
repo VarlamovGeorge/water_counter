@@ -1,15 +1,16 @@
-from datetime import datetime, timedelta, time
+from datetime import datetime, time
+from pathlib import Path
 import logging
 import sqlite3
 import time as tm
-import warnings
 import pytz
 
 from telegram import Update, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import (CommandHandler, Filters, MessageHandler, Filters,
+from telegram.ext import (CommandHandler, Filters, MessageHandler,
                           Updater, CallbackContext, CallbackQueryHandler)
 
 import settings
+from readings import get_water
 
 cold_last_value = 0
 hot_last_value = 0
@@ -21,16 +22,29 @@ keyboard_stat_list = [
     ['Month', 'Week', 'Graph']
 ]
 
-# Logging settings
-logging.basicConfig(handlers=[logging.FileHandler('bot.log', 'w', 'utf-8')],
-                    format='%(asctime)s - %(levelname)s - %(message)s',
-                    level=logging.INFO
-                    )
+METER_NAMES = ('Холодная вода', 'Горячая вода')
+
+
+def format_readings(readings):
+    lines = []
+    for name, reading in zip(METER_NAMES, readings):
+        if reading is None:
+            lines.append(f'{name} — нет показаний')
+        else:
+            lines.append(f'{name} — {reading.value} л ({reading.date:%d.%m.%Y %H:%M:%S})')
+    return '\n'.join(lines)
+
 
 def main():
     '''
     Main function.
     '''
+    logging.basicConfig(
+        filename=Path(__file__).resolve().with_name('bot.log'),
+        encoding='utf-8',
+        format='%(asctime)s - %(levelname)s - %(message)s',
+        level=logging.INFO,
+    )
     mybot = Updater(settings.API_KEY)
     logging.info('Bot is starting...')
     dp = mybot.dispatcher
@@ -59,17 +73,16 @@ def check_health(context: CallbackContext):
     Checks that values in database are actual.
     '''
     logging.info('Launching health check function.')
-    cur_date = datetime.now()
-    cold_date, cold_value, hot_date, hot_value = get_water(datetime.now())
-    sec_from_last_cold_date = cur_date - cold_date
-    sec_from_last_hot_date = cur_date - hot_date
-    answer = ''
-    if sec_from_last_cold_date.total_seconds() > settings.HEALTH_CHECK_DELAY_THRESHOLD:
-        answer = 'WARNING!\nХОЛОДНАЯ вода обновлено более 2 часов назад\n({0}, значение: {1})'\
-            .format(cold_date.strftime('%d.%m.%Y %H:%M:%S'), cold_value)
-    if sec_from_last_hot_date.total_seconds() > settings.HEALTH_CHECK_DELAY_THRESHOLD:
-        answer += '\nГОРЯЧАЯ вода обновлено более 2 часов назад\n({0}, значение: {1})'\
-            .format(hot_date.strftime('%d.%m.%Y %H:%M:%S'), hot_value)
+    now = datetime.now()
+    readings = get_water(settings.DB_PATH, now)
+    warnings = []
+    for name, reading in zip(METER_NAMES, readings):
+        if reading is None:
+            warnings.append(f'{name} — нет показаний')
+        elif (now - reading.date).total_seconds() > settings.HEALTH_CHECK_DELAY_THRESHOLD:
+            warnings.append(f'{name} — нет обновлений с {reading.date:%d.%m.%Y %H:%M:%S} '
+                            f'({reading.value} л)')
+    answer = '\n'.join(warnings)
     if answer:
         logging.info(answer)
         subscribers_list = []
@@ -100,12 +113,13 @@ def get_cons_update(context: CallbackContext):
     global hot_last_value
     global was_sent
     if cur_date.day in settings.SEND_UPDATE_DAYS_LIST and was_sent == False:
-        cold_date, cold_value, hot_date, hot_value = get_water(datetime.now())
+        cold, hot = get_water(settings.DB_PATH, cur_date)
+        if cold is None or hot is None:
+            logging.info('Waiting for readings from both meters.')
+            return
+        cold_value, hot_value = cold.value, hot.value
         if cold_value != cold_last_value or hot_value != hot_last_value:
-            answer = 'ХОЛОДНАЯ вода:\nОбновлено: {0}, значение: {1}'\
-                .format(cold_date.strftime('%d.%m.%Y %H:%M:%S'), cold_value)
-            answer += '\nГОРЯЧАЯ вода:\nОбновлено: {0}, значение: {1}'\
-                .format(hot_date.strftime('%d.%m.%Y %H:%M:%S'), hot_value)
+            answer = format_readings((cold, hot))
             logging.info(answer)
             subscribers_list = []
             
@@ -157,74 +171,22 @@ def get_stats(update: Update, context: CallbackContext):
     update.message.reply_text('Выберите период', reply_markup=my_keyboard_stat)
 
 
+def send_stats(update, days):
+    readings = get_water(settings.DB_PATH, datetime.now(), days)
+    lines = [f'Расход за {days} дней']
+    for name, reading in zip(METER_NAMES, readings):
+        value = f'{reading.value} л' if reading is not None else 'недостаточно данных'
+        lines.append(f'{name} — {value}')
+    keyboard = ReplyKeyboardMarkup(keyboard_list, resize_keyboard=True)
+    update.message.reply_text('\n'.join(lines), reply_markup=keyboard)
+
+
 def get_month_stats(update: Update, context: CallbackContext):
-    '''
-    Sends to user month stat of water consumption. 
-    '''
-    text = 'Month statistics launched.'
-    logging.info(text)
-    cold_date, cold_value, hot_date, hot_value = get_water(datetime.now(), 30)
-    # print('Month cons: ', cold_value, hot_value)
-    answer = 'Сумма потребления за месяц:\nхолодная: {0},\nгорячая: {1}.'.format(cold_value, hot_value)
-    logging.info(answer)
-    my_keyboard = ReplyKeyboardMarkup(keyboard_list, resize_keyboard=True)
-    update.message.reply_text(answer, reply_markup=my_keyboard)
+    send_stats(update, 30)
 
 
 def get_week_stats(update: Update, context: CallbackContext):
-    '''
-    Sends to user week stat of water consumption. 
-    '''
-    text = 'Week statistics launched.'
-    logging.info(text)
-    cold_date, cold_value, hot_date, hot_value = get_water(datetime.now(), 7)
-    # print('Week cons: ', cold_value, hot_value)
-    answer = 'Сумма потребления за неделю:\nхолодная: {0},\nгорячая: {1}.'.format(cold_value, hot_value)
-    logging.info(answer)
-    my_keyboard = ReplyKeyboardMarkup(keyboard_list, resize_keyboard=True)
-    update.message.reply_text(answer, reply_markup=my_keyboard)
-
-
-def select_max_value(target_date):
-    '''
-    Get latest amount of water usage and date of last measures.
-    '''
-    connection = sqlite3.connect(settings.DB_PATH)
-    cursor = connection.cursor()
-    # data_items=[]
-    logging.debug('SQL called. Target date: {}'.format(target_date))
-    cursor.execute('WITH \
-        max_cold AS (SELECT MAX(DATE) AS DATE_COLD, VALUE AS VALUE_COLD \
-            FROM "WATER_VW" WHERE WATER_TYPE = 1 AND DATE <= "{0}"), \
-                max_hot AS (SELECT MAX(DATE) AS DATE_HOT, VALUE AS VALUE_HOT \
-                    FROM "WATER_VW" WHERE WATER_TYPE = 2 AND DATE <= "{0}") \
-                        SELECT * FROM max_cold, max_hot  \
-                                        '.format(target_date))
-    rows = cursor.fetchall()
-    cursor.close()
-    connection.close()
-    # print(rows)
-    cold_date, cold_value, hot_date, hot_value = rows[-1]
-    return cold_date, cold_value, hot_date, hot_value
-
-
-def get_water(date, delta=0):
-    '''
-    Calculates consumption for a given period: [date-delta; date].
-    Returns consumption for both cold and hot water for analiyzed period and dates for last measures.
-    '''
-    end_period_date = datetime.strftime(date, '%Y-%m-%dT%H:%M:%S') 
-    cold_date_1, cold_value_1, hot_date_1, hot_value_1 = select_max_value(end_period_date)
-    logging.info(str(cold_date_1) + '; ' + str(cold_value_1) + '; ' + str(hot_date_1) + '; ' + str(hot_value_1))
-    # print(cold1, hot1, date1)
-    cold_value_2, hot_value_2 = 0, 0
-
-    if delta > 0:
-        start_period_date = datetime.strftime(date-timedelta(days=delta), '%Y-%m-%dT%H:%M:%S')
-        cold_date_2, cold_value_2, hot_date_2, hot_value_2 = select_max_value(start_period_date)
-        logging.info(str(cold_date_2) + '; ' + str(cold_value_2) + '; ' + str(hot_date_2) + '; ' + str(hot_value_2))
-
-    return datetime.strptime(cold_date_1, '%Y-%m-%dT%H:%M:%S.%fZ'), cold_value_1 - cold_value_2, datetime.strptime(hot_date_1, '%Y-%m-%dT%H:%M:%S.%fZ'), hot_value_1 - hot_value_2
+    send_stats(update, 7)
 
 
 def talk_to_me(update: Update, context: CallbackContext):
@@ -240,15 +202,12 @@ def talk_to_me(update: Update, context: CallbackContext):
 def read_water_cons(update: Update, context: CallbackContext):
     '''
     /consumption handler function.
-    Sends to user latest data abust consumption and date of last measures.
+    Send current readings to subscribers.
     '''
     text = 'Command /consumption launched.'
     logging.info(text)
-    cold_date, cold_value, hot_date, hot_value = get_water(datetime.now())
-    answer = 'ХОЛОДНАЯ вода:\nОбновлено: {0}, значение: {1}'\
-        .format(cold_date.strftime('%d.%m.%Y %H:%M:%S'), cold_value)
-    answer += '\nГОРЯЧАЯ вода:\nОбновлено: {0}, значение: {1}'\
-        .format(hot_date.strftime('%d.%m.%Y %H:%M:%S'), hot_value)
+    readings = get_water(settings.DB_PATH, datetime.now())
+    answer = format_readings(readings)
     logging.info(answer)
     subscribers_list = []
     connection = sqlite3.connect(settings.DB_PATH)
@@ -257,6 +216,11 @@ def read_water_cons(update: Update, context: CallbackContext):
     rows = cursor.fetchall()
     for row in rows:
         subscribers_list.append(row[0])
+    if update.message.chat_id not in subscribers_list:
+        update.message.reply_text('Для получения показаний используйте /subscribe.')
+        cursor.close()
+        connection.close()
+        return
     for client_id in subscribers_list:
         context.bot.sendMessage(chat_id=client_id, text=answer)
     
@@ -280,7 +244,8 @@ def subscribe(update: Update, context: CallbackContext):
         subscribers_list.append(row[0])
 
     if update.message.chat_id not in subscribers_list:
-        cursor.execute('INSERT INTO SUBSCRIBERS VALUES({}, "{}")'.format(update.message.chat_id, str(datetime.now())))
+        cursor.execute('INSERT INTO SUBSCRIBERS (ID, DATE) VALUES (?, ?)',
+                       (update.message.chat_id, str(datetime.now())))
         connection.commit()
         logging.info('Добавлен новый chat_id: {}, от {}'.format(update.message.chat_id, str(datetime.now())))
         update.message.reply_text('Вы добавлены в список рассылки уведомлений о новых данных потребления воды.')
