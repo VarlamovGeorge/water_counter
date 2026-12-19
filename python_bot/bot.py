@@ -19,9 +19,11 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Mess
 if __package__:
     from .readings import get_water
     from .chart import annual_chart
+    from .corrections import Corrections
 else:
     from readings import get_water
     from chart import annual_chart
+    from corrections import Corrections
 
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -60,6 +62,11 @@ def load_settings():
         raise SystemExit("Отсутствуют настройки: " + ", ".join(missing))
     cfg = SimpleNamespace(**{key: values[key] for key in keys})
     cfg.ADMIN_CHAT_ID = values.get("ADMIN_CHAT_ID")
+    cfg.MQTT_WATER_CODES = values.get("MQTT_WATER_CODES")
+    if cfg.MQTT_WATER_CODES is not None and not (
+            isinstance(cfg.MQTT_WATER_CODES, (list, tuple)) and len(cfg.MQTT_WATER_CODES) == 2
+            and all(type(k) is int and k in (1, 2) for k in cfg.MQTT_WATER_CODES)):
+        raise SystemExit("MQTT_WATER_CODES должен содержать два кода счётчиков.")
     cfg.ACCESS_PATH = path.resolve().with_name("access.sqlite3")
     if cfg.ADMIN_CHAT_ID is not None and not (
             type(cfg.ADMIN_CHAT_ID) is int and 0 < cfg.ADMIN_CHAT_ID < 2**63):
@@ -90,6 +97,7 @@ class WaterBot:
             with closing(sqlite3.connect(cfg.ACCESS_PATH)) as access, access:
                 access.execute("CREATE TABLE IF NOT EXISTS permissions "
                                "(chat_id INTEGER PRIMARY KEY, allowed INTEGER NOT NULL)")
+        self.corrections = Corrections(self) if self.admin and cfg.MQTT_WATER_CODES else None
         with closing(self.connect()) as db:
             for query in ("SELECT ID, DATE, TYPE, VALUE FROM WATER",
                           "SELECT ID, DATE FROM SUBSCRIBERS",
@@ -116,7 +124,16 @@ class WaterBot:
 
     async def manage(self, message, cmd):
         if cmd == "/admin":
-            await message.reply_text(ADMIN_HELP)
+            extra = ("\n\n/setcold ЛИТРЫ — холодная вода\n/sethot ЛИТРЫ — горячая вода\n"
+                     "Укажите полное показание в литрах и подтвердите замену."
+                     if self.corrections else "")
+            await message.reply_text(ADMIN_HELP + extra)
+            return
+        if cmd in ("/setcold", "/sethot"):
+            if self.corrections:
+                await self.corrections.preview(message, 1 if cmd == "/setcold" else 2, local_now())
+            else:
+                await message.reply_text("Коррекция через MQTT отключена в настройках.")
             return
         if cmd == "/users":
             subscribed = set(self.subscribers())
@@ -164,7 +181,7 @@ class WaterBot:
         if cmd == "/id":
             await message.reply_text(f"ID чата: {chat}")
             return
-        if cmd in ("/admin", "/users", "/allow", "/deny"):
+        if cmd in ("/admin", "/users", "/allow", "/deny", "/setcold", "/sethot"):
             if chat != self.admin or update.effective_user.id != self.admin:
                 await message.reply_text(DENIED)
                 return
@@ -274,15 +291,22 @@ class WaterBot:
         await query.answer()
         await query.edit_message_text(text)
 
+    async def confirm_meter(self, update, context):
+        await self.corrections.confirm(update, context, local_now())
+
     def application(self):
         app = Application.builder().token(self.cfg.API_KEY).build()
         commands = ["start", "help", "id", "subscribe", "consumption", "stat",
-                    "graph", "admin", "users", "allow", "deny"]
+                    "graph", "admin", "users", "allow", "deny", "setcold", "sethot"]
         private = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
         app.add_handler(CommandHandler(commands, self.command, filters=private))
         app.add_handler(MessageHandler(private & filters.Regex(r"^(Week|Month)$"),
                                        self.command))
         app.add_handler(CallbackQueryHandler(self.confirm, pattern=r"^sent\|\d{4}-\d{2}\|[01]$"))
+        if self.corrections:
+            app.add_handler(CallbackQueryHandler(
+                self.confirm_meter, pattern=r"^meter\|[12]\|[0-9a-f]{20}\|[01]$"))
+            app.job_queue.run_repeating(self.corrections.check, interval=60, first=10)
         app.job_queue.run_repeating(self.check_health, interval=self.cfg.HEALTH_CHECK_TIME_SEC)
         app.job_queue.run_daily(self.remind, time=time(self.cfg.SEND_UPDATE_HOUR, tzinfo=MOSCOW))
         return app
