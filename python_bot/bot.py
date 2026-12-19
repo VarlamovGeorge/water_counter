@@ -25,6 +25,9 @@ MOSCOW = ZoneInfo("Europe/Moscow")
 NAMES = ("Холодная вода", "Горячая вода")
 MENU = ReplyKeyboardMarkup([["/help", "/consumption", "/stat", "/subscribe"]], resize_keyboard=True)
 DENIED = "Доступ закрыт. Узнайте свой ID командой /id и обратитесь к владельцу бота."
+ADMIN_HELP = ("/users — белый список и подписки\n"
+              "/allow ID — разрешить доступ\n/deny ID — закрыть доступ\n"
+              "Узнать свой номер можно через /id в личном чате.")
 
 
 def local_now():
@@ -53,6 +56,11 @@ def load_settings():
     if missing:
         raise SystemExit("Отсутствуют настройки: " + ", ".join(missing))
     cfg = SimpleNamespace(**{key: values[key] for key in keys})
+    cfg.ADMIN_CHAT_ID = values.get("ADMIN_CHAT_ID")
+    cfg.ACCESS_PATH = path.resolve().with_name("access.sqlite3")
+    if cfg.ADMIN_CHAT_ID is not None and not (
+            type(cfg.ADMIN_CHAT_ID) is int and 0 < cfg.ADMIN_CHAT_ID < 2**63):
+        raise SystemExit("ADMIN_CHAT_ID должен быть ID личного чата или None.")
     if not cfg.API_KEY or cfg.API_KEY == "YOUR_TELEGRAM_BOT_API_KEY":
         raise SystemExit("Укажите токен в API_KEY.")
     if not isinstance(cfg.ALLOWED_CHAT_IDS, (list, tuple)) or not all(
@@ -74,7 +82,11 @@ def load_settings():
 class WaterBot:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.allowed = set(cfg.ALLOWED_CHAT_IDS)
+        self.admin = cfg.ADMIN_CHAT_ID
+        if self.admin:
+            with closing(sqlite3.connect(cfg.ACCESS_PATH)) as access, access:
+                access.execute("CREATE TABLE IF NOT EXISTS permissions "
+                               "(chat_id INTEGER PRIMARY KEY, allowed INTEGER NOT NULL)")
         with closing(self.connect()) as db:
             for query in ("SELECT ID, DATE, TYPE, VALUE FROM WATER",
                           "SELECT ID, DATE FROM SUBSCRIBERS",
@@ -84,7 +96,55 @@ class WaterBot:
     def connect(self):
         return sqlite3.connect(Path(self.cfg.DB_PATH).as_uri() + "?mode=rw", uri=True)
 
+    def permissions(self):
+        return sqlite3.connect(Path(self.cfg.ACCESS_PATH).as_uri() + "?mode=rw", uri=True)
+
+    def allowed(self):
+        result = set(self.cfg.ALLOWED_CHAT_IDS)
+        if self.admin:
+            with closing(self.permissions()) as db:
+                for chat, enabled in db.execute("SELECT chat_id, allowed FROM permissions"):
+                    if enabled:
+                        result.add(chat)
+                    else:
+                        result.discard(chat)
+            result.add(self.admin)
+        return result
+
+    async def manage(self, message, cmd):
+        if cmd == "/admin":
+            await message.reply_text(ADMIN_HELP)
+            return
+        if cmd == "/users":
+            subscribed = set(self.subscribers())
+            lines = ["Белый список"]
+            for chat in sorted(self.allowed()):
+                role = "админ" if chat == self.admin else "пользователь"
+                status = "подписан" if chat in subscribed else "без подписки"
+                lines.append(f"{chat} · {role} · {status}")
+            for start in range(0, len(lines), 50):
+                await message.reply_text("\n".join(lines[start:start+50]))
+            return
+        args = message.text.split()[1:]
+        if (len(args) != 1 or len(args[0]) > 19 or not args[0].isdecimal()
+                or not 0 < int(args[0]) < 2**63):
+            await message.reply_text(f"Укажите ID личного чата, например {cmd} 123456789")
+            return
+        target = int(args[0])
+        if target == self.admin:
+            await message.reply_text("Права администратора меняются только в настройках.")
+            return
+        with closing(self.permissions()) as db, db:
+            db.execute("INSERT OR REPLACE INTO permissions VALUES (?, ?)",
+                       (target, cmd == "/allow"))
+        if cmd == "/allow":
+            text = f"Доступ открыт для {target}. Для первой подписки нужна команда /subscribe."
+        else:
+            text = f"Доступ и уведомления для {target} отключены. Подписка сохранена."
+        await message.reply_text(text)
+
     def subscribers(self, period=None):
+        allowed = self.allowed()
         with closing(self.connect()) as db:
             rows = db.execute("""
                 SELECT s.ID FROM SUBSCRIBERS s
@@ -92,7 +152,7 @@ class WaterBot:
                 WHERE ? IS NULL OR r.PERIOD IS NULL OR r.PERIOD <> ?
                 ORDER BY s.ID
             """, (period, period))
-            return [chat for chat, in rows if chat in self.allowed]
+            return [chat for chat, in rows if chat in allowed]
 
     async def command(self, update, context):
         message = update.effective_message
@@ -101,13 +161,20 @@ class WaterBot:
         if cmd == "/id":
             await message.reply_text(f"ID чата: {chat}")
             return
-        if chat not in self.allowed:
+        if cmd in ("/admin", "/users", "/allow", "/deny"):
+            if chat != self.admin or update.effective_user.id != self.admin:
+                await message.reply_text(DENIED)
+                return
+            await self.manage(message, cmd)
+            return
+        if chat not in self.allowed():
             await message.reply_text(DENIED)
             return
         if cmd in ("/help", "/start"):
             await message.reply_text(
                 "/subscribe — подписаться на уведомления\n"
-                "/consumption — последние показания\n/stat — расход за 7 или 30 дней",
+                "/consumption — последние показания\n/stat — расход за 7 или 30 дней\n/id — номер чата"
+                + ("\n/admin — управление доступом" if chat == self.admin else ""),
                 reply_markup=MENU)
             return
         if cmd == "/subscribe":
@@ -139,6 +206,8 @@ class WaterBot:
     async def broadcast(self, bot, text, period=None, keyboard=None):
         # Materialize recipients and close SQLite before waiting on Telegram.
         for chat in self.subscribers(period):
+            if chat not in self.allowed():
+                continue
             try:
                 await bot.send_message(chat_id=chat, text=text, reply_markup=keyboard)
             except TelegramError as exc:
@@ -195,9 +264,11 @@ class WaterBot:
 
     def application(self):
         app = Application.builder().token(self.cfg.API_KEY).build()
-        commands = ["start", "help", "id", "subscribe", "consumption", "stat"]
-        app.add_handler(CommandHandler(commands, self.command, filters=filters.ChatType.PRIVATE))
-        app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.Regex(r"^(Week|Month)$"),
+        commands = ["start", "help", "id", "subscribe", "consumption", "stat",
+                    "admin", "users", "allow", "deny"]
+        private = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
+        app.add_handler(CommandHandler(commands, self.command, filters=private))
+        app.add_handler(MessageHandler(private & filters.Regex(r"^(Week|Month)$"),
                                        self.command))
         app.add_handler(CallbackQueryHandler(self.confirm, pattern=r"^sent\|\d{4}-\d{2}\|[01]$"))
         app.job_queue.run_repeating(self.check_health, interval=self.cfg.HEALTH_CHECK_TIME_SEC)
@@ -206,6 +277,7 @@ class WaterBot:
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
     if sys.argv[1:] not in ([], ["--check"]):
         raise SystemExit("Usage: bot.py [--check]")
     app = WaterBot(load_settings()).application()

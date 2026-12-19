@@ -32,6 +32,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 ("2026-01-19T23:59:00.000Z", 2, 150),
             ])
         self.cfg = SimpleNamespace(
+            ADMIN_CHAT_ID=1, ACCESS_PATH=self.path.with_name("access.sqlite3"),
             DB_PATH=self.path, ALLOWED_CHAT_IDS=[1, 2, 4], API_KEY="123:fake",
             SEND_UPDATE_DAYS_LIST=[20, 21, 22, 23], SEND_UPDATE_HOUR=0,
             HEALTH_CHECK_TIME_SEC=21600, HEALTH_CHECK_DELAY_THRESHOLD=7200,
@@ -46,6 +47,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
     def update(self, chat, text="/consumption"):
         return SimpleNamespace(
             effective_chat=SimpleNamespace(id=chat),
+            effective_user=SimpleNamespace(id=chat),
             effective_message=SimpleNamespace(text=text, reply_text=AsyncMock()),
             callback_query=SimpleNamespace(from_user=SimpleNamespace(id=chat),
                                            data=text, answer=AsyncMock(), edit_message_text=AsyncMock()),
@@ -53,6 +55,24 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     def recipients(self):
         return [call.kwargs["chat_id"] for call in self.send.await_args_list]
+
+    async def test_admin_permissions_survive_restart(self):
+        for chat, text in [(2, "/allow 3"), (2, "/users"), (1, "/deny 1"),
+                           (1, "/allow -4"), (1, "/allow 99999999999999999999")]:
+            update = self.update(chat, text)
+            await self.service.command(update, self.context)
+            if chat == 2:
+                self.assertIn("закрыт", update.effective_message.reply_text.await_args.args[0])
+        self.assertEqual(self.service.allowed(), {1, 2, 4})
+        await self.service.command(self.update(1, "/allow 3"), self.context)
+        await self.service.command(self.update(1, "/deny 2"), self.context)
+        service = WaterBot(self.cfg)
+        self.assertEqual(service.subscribers(), [1, 3])
+        listing = self.update(1, "/users")
+        await service.command(listing, self.context)
+        self.assertIn("3 · пользователь · подписан", listing.effective_message.reply_text.await_args.args[0])
+        await service.command(self.update(1, "/allow 2"), self.context)
+        self.assertEqual(service.subscribers(), [1, 2, 3])
 
     def test_check_from_another_directory(self):
         settings = self.path.with_name("settings.py")

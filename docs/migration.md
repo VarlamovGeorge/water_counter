@@ -53,6 +53,7 @@ WATER_BOT_CONFIG="$work/settings.py" .venv/bin/python python_bot/bot.py --check
 | `API_KEY` | Токен действующего бота |
 | `DB_PATH` | Путь к рабочей базе, в старой конфигурации может называться `db_path_name` |
 | `ALLOWED_CHAT_IDS` | Только проверенные ID личных чатов, целые числа без кавычек. Проверьте прежние подписки локально, не переносите все ID автоматически |
+| `ADMIN_CHAT_ID` | Подтверждённый ID владельца. Сохраните также `access.sqlite3` из каталога настроек, если он уже существует |
 | `HEALTH_CHECK_TIME_SEC` | Интервал проверки в секундах |
 | `HEALTH_CHECK_DELAY_THRESHOLD` | Порог задержки в секундах, в старой конфигурации возможна опечатка `health_check_delay_treshold` |
 | `SEND_UPDATE_DAYS_LIST`, `SEND_UPDATE_HOUR` | Дни месяца и час по Москве |
