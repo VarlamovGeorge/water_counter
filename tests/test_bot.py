@@ -11,8 +11,10 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from telegram.error import Forbidden
+from PIL import Image
 
 from python_bot.bot import WaterBot
+from python_bot.chart import monthly
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +50,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(
             effective_chat=SimpleNamespace(id=chat),
             effective_user=SimpleNamespace(id=chat),
-            effective_message=SimpleNamespace(text=text, reply_text=AsyncMock()),
+            effective_message=SimpleNamespace(text=text, reply_text=AsyncMock(), reply_photo=AsyncMock()),
             callback_query=SimpleNamespace(from_user=SimpleNamespace(id=chat),
                                            data=text, answer=AsyncMock(), edit_message_text=AsyncMock()),
         )
@@ -73,6 +75,38 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("3 · пользователь · подписан", listing.effective_message.reply_text.await_args.args[0])
         await service.command(self.update(1, "/allow 2"), self.context)
         self.assertEqual(service.subscribers(), [1, 2, 3])
+
+    async def test_graph_private_and_available_from_stat(self):
+        for chat in [3, 4]:
+            update = self.update(chat, "/graph")
+            await self.service.command(update, self.context)
+            update.effective_message.reply_photo.assert_not_awaited()
+        menu = self.update(2, "/stat")
+        await self.service.command(menu, self.context)
+        keyboard = menu.effective_message.reply_text.await_args.kwargs["reply_markup"].keyboard
+        self.assertIn("/graph", [b.text for row in keyboard for b in row])
+        update = self.update(2, "/graph")
+        await self.service.command(update, self.context)
+        photo = update.effective_message.reply_photo.await_args.kwargs["photo"]
+        with Image.open(photo) as image:
+            self.assertEqual(image.format, "PNG")
+            image.verify()
+        self.send.assert_not_awaited()
+
+    def test_calendar_chart_boundaries_and_negative_ids(self):
+        with closing(self.service.connect()) as db, db:
+            db.executemany("INSERT INTO WATER(ID,DATE,TYPE,VALUE) VALUES(?,?,?,?)", [
+                (10, "2025-11-30T23:59:59.999Z", 1, 80),
+                (-2, "2025-12-01T00:00:00.000Z", 1, 90),
+                (11, "2025-12-31T23:59:59.999Z", 1, 100),
+                (12, "2025-12-31T23:59:59.999Z", 2, 160),
+                (13, "2026-01-20T00:00:00.001Z", 2, 200),
+            ])
+        rows = monthly(self.path, self.now.return_value)
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(rows[0][0], datetime(2025, 2, 1))
+        self.assertEqual(rows[-2][1:], (20, None, True))
+        self.assertEqual(rows[-1][1:], (20, -10, False))
 
     def test_check_from_another_directory(self):
         settings = self.path.with_name("settings.py")

@@ -1,5 +1,6 @@
 """Telegram interface for the water meters. All timestamps in WATER are Moscow wall time."""
 
+import asyncio
 from contextlib import closing
 from datetime import datetime, time
 import logging
@@ -17,8 +18,10 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Mess
 
 if __package__:
     from .readings import get_water
+    from .chart import annual_chart
 else:
     from readings import get_water
+    from chart import annual_chart
 
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -173,7 +176,8 @@ class WaterBot:
         if cmd in ("/help", "/start"):
             await message.reply_text(
                 "/subscribe — подписаться на уведомления\n"
-                "/consumption — последние показания\n/stat — расход за 7 или 30 дней\n/id — номер чата"
+                "/consumption — последние показания\n/stat — расход за 7 или 30 дней\n"
+                "/graph — расход за 12 месяцев\n/id — номер чата"
                 + ("\n/admin — управление доступом" if chat == self.admin else ""),
                 reply_markup=MENU)
             return
@@ -188,8 +192,16 @@ class WaterBot:
             await message.reply_text("Для доступа к показаниям используйте /subscribe.")
             return
         if cmd == "/stat":
-            keyboard = ReplyKeyboardMarkup([["Week", "Month"]], resize_keyboard=True)
+            keyboard = ReplyKeyboardMarkup([["Week", "Month"], ["/graph"]], resize_keyboard=True)
             await message.reply_text("Выберите период", reply_markup=keyboard)
+            return
+        if cmd == "/graph":
+            try:
+                photo = await asyncio.to_thread(annual_chart, self.cfg.DB_PATH, local_now())
+                await message.reply_photo(photo=photo, reply_markup=MENU)
+            except (OSError, sqlite3.Error, TelegramError) as exc:
+                logging.warning("Chart failed: %s", type(exc).__name__)
+                await message.reply_text("Не удалось отправить график. Попробуйте позже.")
             return
         days = {"week": 7, "month": 30}.get(cmd, 0)
         readings = get_water(self.cfg.DB_PATH, local_now(), days)
@@ -265,7 +277,7 @@ class WaterBot:
     def application(self):
         app = Application.builder().token(self.cfg.API_KEY).build()
         commands = ["start", "help", "id", "subscribe", "consumption", "stat",
-                    "admin", "users", "allow", "deny"]
+                    "graph", "admin", "users", "allow", "deny"]
         private = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
         app.add_handler(CommandHandler(commands, self.command, filters=private))
         app.add_handler(MessageHandler(private & filters.Regex(r"^(Week|Month)$"),
