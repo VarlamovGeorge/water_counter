@@ -1,3 +1,10 @@
+old_docs/
+docs/local-installation.md
+python_bot/settings.py
+flows_cred.json
+*.db-journal
+*.db-wal
+*.db-shm
 *.ipynb_checkpoints
 *.DS_Store
 *__pycache__

@@ -24,7 +24,7 @@
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
-  "id": 1,
+  "id": null,
   "links": [],
   "liveNow": true,
   "panels": [
@@ -93,9 +93,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "SELECT DATE, VALUE FROM WATER WHERE TYPE=1",
+          "queryText": "SELECT DATE, VALUE FROM WATER\nWHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE <= strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\nORDER BY DATE DESC, ID DESC LIMIT 1",
           "queryType": "table",
-          "rawQueryText": "SELECT DATE, VALUE FROM WATER WHERE TYPE=1",
+          "rawQueryText": "SELECT DATE, VALUE FROM WATER\nWHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE <= strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\nORDER BY DATE DESC, ID DESC LIMIT 1",
           "refId": "A",
           "timeColumns": [
             "time",
@@ -158,9 +158,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "SELECT DATE, VALUE FROM WATER WHERE TYPE=2",
+          "queryText": "SELECT DATE, VALUE FROM WATER\nWHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE <= strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\nORDER BY DATE DESC, ID DESC LIMIT 1",
           "queryType": "table",
-          "rawQueryText": "SELECT DATE, VALUE FROM WATER WHERE TYPE=2",
+          "rawQueryText": "SELECT DATE, VALUE FROM WATER\nWHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE <= strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\nORDER BY DATE DESC, ID DESC LIMIT 1",
           "refId": "A",
           "timeColumns": [
             "time",
@@ -184,7 +184,7 @@
           "custom": {
             "axisCenteredZero": false,
             "axisColorMode": "text",
-            "axisLabel": "Last week consumption",
+            "axisLabel": "Consumption (L)",
             "axisPlacement": "right",
             "fillOpacity": 70,
             "gradientMode": "none",
@@ -231,7 +231,8 @@
           "calcs": [
             "max",
             "min",
-            "mean"
+            "mean",
+            "sum"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -257,9 +258,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/86400000 AS INT)\nHAVING UNIX_DATE >= ($__to-604800000) AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-6 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 10) AS DATE, SUM(delta) AS COLD\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/86400000 AS INT)\nHAVING UNIX_DATE >= ($__to-604800000) AND UNIX_DATE <= $__to;",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-6 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 10) AS DATE, SUM(delta) AS COLD\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "refId": "Cold",
           "timeColumns": [
             "time",
@@ -267,7 +268,7 @@
           ]
         }
       ],
-      "title": "Last week cold water consumption",
+      "title": "Last 7 days cold water consumption",
       "type": "barchart"
     },
     {
@@ -331,32 +332,17 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD\n-- GROUP BY CAST(UNIX_DATE/86400000 AS INT)\n--HAVING\nWHERE UNIX_DATE >= ($__to-604800000) AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-6 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, TYPE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE IN (1, 2) AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, TYPE, VALUE FROM WATER WHERE ID IN (\n        (SELECT ID FROM bounds CROSS JOIN WATER\n         WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n         ORDER BY DATE DESC, ID DESC LIMIT 1),\n        (SELECT ID FROM bounds CROSS JOIN WATER\n         WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n         ORDER BY DATE DESC, ID DESC LIMIT 1)\n    )\n), deltas AS (\n    SELECT TYPE, VALUE - LAG(VALUE) OVER (PARTITION BY TYPE ORDER BY DATE, ID) AS delta\n    FROM samples\n), totals AS (\n    SELECT SUM(CASE WHEN TYPE = 1 THEN delta END) AS COLD,\n           SUM(CASE WHEN TYPE = 2 THEN delta END) AS HOT\n    FROM deltas\n)\nSELECT COLD, HOT FROM totals WHERE COLD >= 0 AND HOT >= 0 AND COLD + HOT > 0",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD\n-- GROUP BY CAST(UNIX_DATE/86400000 AS INT)\n--HAVING\nWHERE UNIX_DATE >= ($__to-604800000) AND UNIX_DATE <= $__to;",
-          "refId": "Cold",
-          "timeColumns": [
-            "time",
-            "ts"
-          ]
-        },
-        {
-          "datasource": {
-            "type": "frser-sqlite-datasource",
-            "uid": "7LhgzJRgz"
-          },
-          "hide": false,
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS HOT\nFROM WATER_COLD\n-- GROUP BY CAST(UNIX_DATE/86400000 AS INT)\n--HAVING\nWHERE UNIX_DATE >= ($__to-604800000) AND UNIX_DATE <= $__to;",
-          "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS HOT\nFROM WATER_COLD\n-- GROUP BY CAST(UNIX_DATE/86400000 AS INT)\n--HAVING\nWHERE UNIX_DATE >= ($__to-604800000) AND UNIX_DATE <= $__to;",
-          "refId": "HOT",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-6 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, TYPE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE IN (1, 2) AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, TYPE, VALUE FROM WATER WHERE ID IN (\n        (SELECT ID FROM bounds CROSS JOIN WATER\n         WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n         ORDER BY DATE DESC, ID DESC LIMIT 1),\n        (SELECT ID FROM bounds CROSS JOIN WATER\n         WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n         ORDER BY DATE DESC, ID DESC LIMIT 1)\n    )\n), deltas AS (\n    SELECT TYPE, VALUE - LAG(VALUE) OVER (PARTITION BY TYPE ORDER BY DATE, ID) AS delta\n    FROM samples\n), totals AS (\n    SELECT SUM(CASE WHEN TYPE = 1 THEN delta END) AS COLD,\n           SUM(CASE WHEN TYPE = 2 THEN delta END) AS HOT\n    FROM deltas\n)\nSELECT COLD, HOT FROM totals WHERE COLD >= 0 AND HOT >= 0 AND COLD + HOT > 0",
+          "refId": "A",
           "timeColumns": [
             "time",
             "ts"
           ]
         }
       ],
-      "title": "Last week proportion",
+      "title": "Last 7 days proportion",
       "type": "piechart"
     },
     {
@@ -372,7 +358,7 @@
           "custom": {
             "axisCenteredZero": false,
             "axisColorMode": "text",
-            "axisLabel": "Last week consumption",
+            "axisLabel": "Consumption (L)",
             "axisPlacement": "right",
             "fillOpacity": 70,
             "gradientMode": "none",
@@ -419,7 +405,8 @@
           "calcs": [
             "max",
             "min",
-            "mean"
+            "mean",
+            "sum"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -445,17 +432,17 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS HOT\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/86400000 AS INT)\nHAVING UNIX_DATE >= ($__to-604800000) AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-6 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 10) AS DATE, SUM(delta) AS HOT\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS HOT\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/86400000 AS INT)\nHAVING UNIX_DATE >= ($__to-604800000) AND UNIX_DATE <= $__to;",
-          "refId": "Cold",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-6 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 10) AS DATE, SUM(delta) AS HOT\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
+          "refId": "Hot",
           "timeColumns": [
             "time",
             "ts"
           ]
         }
       ],
-      "title": "Last week hot water consumption",
+      "title": "Last 7 days hot water consumption",
       "type": "barchart"
     },
     {
@@ -471,7 +458,7 @@
           "custom": {
             "axisCenteredZero": false,
             "axisColorMode": "text",
-            "axisLabel": "Last week consumption",
+            "axisLabel": "Consumption (L)",
             "axisPlacement": "right",
             "fillOpacity": 70,
             "gradientMode": "none",
@@ -517,8 +504,8 @@
         "legend": {
           "calcs": [
             "max",
-            "min",
-            "mean"
+            "mean",
+            "sum"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -527,15 +514,13 @@
         "orientation": "auto",
         "showValue": "always",
         "stacking": "none",
-        "text": {
-          "valueSize": 27
-        },
+        "text": {},
         "tooltip": {
           "mode": "multi",
           "sort": "none"
         },
         "xField": "DATE",
-        "xTickLabelRotation": 0,
+        "xTickLabelRotation": 45,
         "xTickLabelSpacing": 0
       },
       "targets": [
@@ -544,9 +529,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/86400000 AS INT)\nHAVING UNIX_DATE >= ($__to-2592000000) AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-29 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 10) AS DATE, SUM(delta) AS COLD\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/86400000 AS INT)\nHAVING UNIX_DATE >= ($__to-2592000000) AND UNIX_DATE <= $__to;",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-29 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 10) AS DATE, SUM(delta) AS COLD\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "refId": "Cold",
           "timeColumns": [
             "time",
@@ -554,7 +539,7 @@
           ]
         }
       ],
-      "title": "Last month cold water consumption",
+      "title": "Last 30 days cold water consumption",
       "type": "barchart"
     },
     {
@@ -570,7 +555,7 @@
           "custom": {
             "axisCenteredZero": false,
             "axisColorMode": "text",
-            "axisLabel": "Last week consumption",
+            "axisLabel": "Consumption (L)",
             "axisPlacement": "right",
             "fillOpacity": 70,
             "gradientMode": "none",
@@ -616,8 +601,8 @@
         "legend": {
           "calcs": [
             "max",
-            "min",
-            "mean"
+            "mean",
+            "sum"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -626,15 +611,13 @@
         "orientation": "auto",
         "showValue": "always",
         "stacking": "none",
-        "text": {
-          "valueSize": 27
-        },
+        "text": {},
         "tooltip": {
           "mode": "multi",
           "sort": "none"
         },
         "xField": "DATE",
-        "xTickLabelRotation": 0,
+        "xTickLabelRotation": 45,
         "xTickLabelSpacing": 0
       },
       "targets": [
@@ -643,17 +626,17 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS HOT\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/86400000 AS INT)\nHAVING UNIX_DATE >= ($__to-2592000000) AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-29 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 10) AS DATE, SUM(delta) AS HOT\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%d-%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS HOT\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/86400000 AS INT)\nHAVING UNIX_DATE >= ($__to-2592000000) AND UNIX_DATE <= $__to;",
-          "refId": "Cold",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of day', '-29 days'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 10) AS DATE, SUM(delta) AS HOT\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
+          "refId": "Hot",
           "timeColumns": [
             "time",
             "ts"
           ]
         }
       ],
-      "title": "Last month hot water consumption",
+      "title": "Last 30 days hot water consumption",
       "type": "barchart"
     },
     {
@@ -669,7 +652,7 @@
           "custom": {
             "axisCenteredZero": false,
             "axisColorMode": "text",
-            "axisLabel": "Last week consumption",
+            "axisLabel": "Consumption (L)",
             "axisPlacement": "right",
             "fillOpacity": 70,
             "gradientMode": "none",
@@ -742,9 +725,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/2635200000 AS INT)\nHAVING UNIX_DATE >= ($__to-15811200000) AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of month', '-5 months'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 7) AS DATE, SUM(delta) AS COLD\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/2635200000 AS INT)\nHAVING UNIX_DATE >= ($__to-15811200000) AND UNIX_DATE <= $__to;",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of month', '-5 months'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 7) AS DATE, SUM(delta) AS COLD\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "refId": "Cold",
           "timeColumns": [
             "time",
@@ -768,7 +751,7 @@
           "custom": {
             "axisCenteredZero": false,
             "axisColorMode": "text",
-            "axisLabel": "Last week consumption",
+            "axisLabel": "Consumption (L)",
             "axisPlacement": "right",
             "fillOpacity": 70,
             "gradientMode": "none",
@@ -809,7 +792,7 @@
       "options": {
         "barRadius": 0.05,
         "barWidth": 0.97,
-        "colorByField": "COLD",
+        "colorByField": "HOT",
         "groupWidth": 0.7,
         "legend": {
           "calcs": [
@@ -841,10 +824,10 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT strftime('%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/2635200000 AS INT)\nHAVING UNIX_DATE >= ($__to-15811200000) AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of month', '-5 months'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 7) AS DATE, SUM(delta) AS HOT\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT strftime('%m', DATE) AS DATE, 1000 * strftime('%s', DATE)-10800 as UNIX_DATE, VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT DATE, (MAX(VALUE)-MIN(VALUE)) AS COLD\nFROM WATER_COLD GROUP BY CAST(UNIX_DATE/2635200000 AS INT)\nHAVING UNIX_DATE >= ($__to-15811200000) AND UNIX_DATE <= $__to;",
-          "refId": "Cold",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours', 'start of month', '-5 months'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT substr(DATE, 1, 7) AS DATE, SUM(delta) AS HOT\nFROM deltas WHERE delta IS NOT NULL\nGROUP BY 1 ORDER BY 1",
+          "refId": "Hot",
           "timeColumns": [
             "time",
             "ts"
@@ -950,9 +933,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT DATE, strftime('%s', DATE)-10800 as UNIX_DATE, TYPE, VALUE, IFNULL(LAG(VALUE) OVER (), VALUE) AS LAST_VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT UNIX_DATE, (VALUE-LAST_VALUE) AS Cold\nFROM WATER_COLD\n-- WHERE UNIX_DATE >= $__from AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__from / 1000.0, 'unixepoch', '+3 hours'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT CAST(strftime('%s', DATE, '-3 hours') AS INTEGER) AS UNIX_DATE, delta AS Cold\nFROM deltas WHERE delta IS NOT NULL\nORDER BY DATE, ID",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT DATE, strftime('%s', DATE)-10800 as UNIX_DATE, TYPE, VALUE, IFNULL(LAG(VALUE) OVER (), VALUE) AS LAST_VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT UNIX_DATE, (VALUE-LAST_VALUE) AS Cold\nFROM WATER_COLD\n-- WHERE UNIX_DATE >= $__from AND UNIX_DATE <= $__to;",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__from / 1000.0, 'unixepoch', '+3 hours'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT CAST(strftime('%s', DATE, '-3 hours') AS INTEGER) AS UNIX_DATE, delta AS Cold\nFROM deltas WHERE delta IS NOT NULL\nORDER BY DATE, ID",
           "refId": "Cold diffs bar",
           "timeColumns": [
             "time",
@@ -966,9 +949,9 @@
             "uid": "7LhgzJRgz"
           },
           "hide": false,
-          "queryText": "WITH WATER_COLD AS (\n    SELECT DATE, strftime('%s', DATE)-10800 as UNIX_DATE, TYPE, VALUE, IFNULL(LAG(VALUE) OVER (), VALUE) AS LAST_VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT UNIX_DATE, (VALUE-LAST_VALUE) AS Hot\nFROM WATER_COLD\n-- WHERE UNIX_DATE >= $__from AND UNIX_DATE <= $__to;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__from / 1000.0, 'unixepoch', '+3 hours'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT CAST(strftime('%s', DATE, '-3 hours') AS INTEGER) AS UNIX_DATE, delta AS Hot\nFROM deltas WHERE delta IS NOT NULL\nORDER BY DATE, ID",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT DATE, strftime('%s', DATE)-10800 as UNIX_DATE, TYPE, VALUE, IFNULL(LAG(VALUE) OVER (), VALUE) AS LAST_VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT UNIX_DATE, (VALUE-LAST_VALUE) AS Hot\nFROM WATER_COLD\n-- WHERE UNIX_DATE >= $__from AND UNIX_DATE <= $__to;",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__from / 1000.0, 'unixepoch', '+3 hours'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT CAST(strftime('%s', DATE, '-3 hours') AS INTEGER) AS UNIX_DATE, delta AS Hot\nFROM deltas WHERE delta IS NOT NULL\nORDER BY DATE, ID",
           "refId": "Hot diffs bar",
           "timeColumns": [
             "time",
@@ -1027,8 +1010,7 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
-                "value": null
+                "color": "green"
               }
             ]
           },
@@ -1064,9 +1046,9 @@
             "type": "frser-sqlite-datasource",
             "uid": "7LhgzJRgz"
           },
-          "queryText": "WITH WATER_COLD AS (\n    SELECT DATE, strftime('%s', DATE)-10800 as UNIX_DATE, TYPE, VALUE, IFNULL(LAG(VALUE) OVER (), VALUE) AS LAST_VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT UNIX_DATE, (VALUE-LAST_VALUE) AS COLD\nFROM WATER_COLD\n-- WHERE UNIX_DATE >= $__from / 1000 AND UNIX_DATE <= $__to / 1000\nORDER BY UNIX_DATE ASC;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__from / 1000.0, 'unixepoch', '+3 hours'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT CAST(strftime('%s', DATE, '-3 hours') AS INTEGER) AS UNIX_DATE, delta AS COLD\nFROM deltas WHERE delta IS NOT NULL\nORDER BY DATE, ID",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_COLD AS (\n    SELECT DATE, strftime('%s', DATE)-10800 as UNIX_DATE, TYPE, VALUE, IFNULL(LAG(VALUE) OVER (), VALUE) AS LAST_VALUE\n    FROM WATER WHERE TYPE=1 ORDER BY DATE ASC\n)\nSELECT UNIX_DATE, (VALUE-LAST_VALUE) AS COLD\nFROM WATER_COLD\n-- WHERE UNIX_DATE >= $__from / 1000 AND UNIX_DATE <= $__to / 1000\nORDER BY UNIX_DATE ASC;",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__from / 1000.0, 'unixepoch', '+3 hours'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 1 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT CAST(strftime('%s', DATE, '-3 hours') AS INTEGER) AS UNIX_DATE, delta AS COLD\nFROM deltas WHERE delta IS NOT NULL\nORDER BY DATE, ID",
           "refId": "Cold water",
           "timeColumns": [
             "time",
@@ -1080,9 +1062,9 @@
             "uid": "7LhgzJRgz"
           },
           "hide": false,
-          "queryText": "WITH WATER_HOT AS (\n    SELECT DATE, strftime('%s', DATE)-10800 as UNIX_DATE, TYPE, VALUE, IFNULL(LAG(VALUE) OVER (), VALUE) AS LAST_VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT UNIX_DATE, (VALUE-LAST_VALUE) AS HOT\nFROM WATER_HOT\n-- WHERE UNIX_DATE >= $__from / 1000 AND UNIX_DATE <= $__to / 1000\nORDER BY UNIX_DATE ASC;",
+          "queryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__from / 1000.0, 'unixepoch', '+3 hours'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT CAST(strftime('%s', DATE, '-3 hours') AS INTEGER) AS UNIX_DATE, delta AS HOT\nFROM deltas WHERE delta IS NOT NULL\nORDER BY DATE, ID",
           "queryType": "table",
-          "rawQueryText": "WITH WATER_HOT AS (\n    SELECT DATE, strftime('%s', DATE)-10800 as UNIX_DATE, TYPE, VALUE, IFNULL(LAG(VALUE) OVER (), VALUE) AS LAST_VALUE\n    FROM WATER WHERE TYPE=2 ORDER BY DATE ASC\n)\nSELECT UNIX_DATE, (VALUE-LAST_VALUE) AS HOT\nFROM WATER_HOT\n-- WHERE UNIX_DATE >= $__from / 1000 AND UNIX_DATE <= $__to / 1000\nORDER BY UNIX_DATE ASC;",
+          "rawQueryText": "WITH bounds(lo, hi) AS (\n    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', $__from / 1000.0, 'unixepoch', '+3 hours'),\n           strftime('%Y-%m-%dT%H:%M:%fZ', $__to / 1000.0, 'unixepoch', '+3 hours')\n), samples AS (\n    SELECT ID, DATE, VALUE FROM bounds CROSS JOIN WATER\n    WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE BETWEEN lo AND hi\n    UNION ALL\n    SELECT ID, DATE, VALUE FROM WATER WHERE ID = (\n        SELECT ID FROM bounds CROSS JOIN WATER\n        WHERE TYPE = 2 AND VALUE IS NOT NULL AND DATE < lo\n        ORDER BY DATE DESC, ID DESC LIMIT 1\n    )\n), deltas AS (\n    SELECT ID, DATE, VALUE - LAG(VALUE) OVER (ORDER BY DATE, ID) AS delta\n    FROM samples\n)\nSELECT CAST(strftime('%s', DATE, '-3 hours') AS INTEGER) AS UNIX_DATE, delta AS HOT\nFROM deltas WHERE delta IS NOT NULL\nORDER BY DATE, ID",
           "refId": "Hot water",
           "timeColumns": [
             "time",
@@ -1107,9 +1089,9 @@
     "to": "now"
   },
   "timepicker": {},
-  "timezone": "browser",
+  "timezone": "Europe/Moscow",
   "title": "Water consumption bars",
   "uid": "qJV9WJRgz",
-  "version": 34,
+  "version": 37,
   "weekStart": ""
 }

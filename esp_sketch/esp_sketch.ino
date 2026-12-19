@@ -44,7 +44,7 @@ const int sleepTimeS = 5;
 // MQTT publication frequency (seconds):
 #define SENDSEC 1800 // 1800 seconds = half an hour, 86400 seconds = 24 hours
 // EEPROM rewrite frequency (seconds):
-#define EEWRITESEC 120960 // 120960 seconds = 14 days
+#define EEWRITESEC 120960 // 120960 seconds = 1.4 days (nominal sleep time)
 
 // Pin assignment:
 #define BUTTON_PIN 4     // GPIO4 for change-mode button
@@ -82,7 +82,7 @@ int waterByte[4];
 //---------------------------------MQTT handlers:----------------------------------------------
 void onMqttConnect(bool sessionPresent) { // MQTT connect handler
   Serial.println("Connected to the MQTT broker");
-  mqttClient.subscribe(MQTT_SUBSCR_TOPIC, 1); // Subscribtion on topic with adjusting values from user
+  mqttClient.subscribe(MQTT_SUBSCR_TOPIC, 1); // Subscribe to meter corrections
   Serial.print("Subscription topic: ");
   Serial.println(MQTT_SUBSCR_TOPIC);
 }
@@ -111,19 +111,19 @@ void onMqttUnsubscribe(uint16_t packetId) {// MQTT unsubscription handler
 // MQTT get message handler:
 void onMqttMessage(char* topic, char* payload, AsyncMqttClientMessageProperties properties, size_t len, size_t index, size_t total) {
   String feedbackMessage = "";
-  Serial.println("MATT message received");
+  Serial.println("MQTT message received");
   Serial.println("topic: "+String(topic)+"; qos: "+String(properties.qos)+"; dup: "+String(properties.dup)+"; retain: "+String(properties.retain)+"; len: "+String(len)+"; index: "+String(index));
   Serial.println("Payload: "+String(payload));
 
   int waterByteVals[4];
   int cmd_water_type = String(payload).substring(0, String(payload).indexOf("|")).toInt(); // Water type placed before first "|" (1 - cold, 2 - hot)
-  String cmd_water_commmand = String(payload).substring(2, String(payload).indexOf("|", 3)); // Command type placed before second "|"
-  String cmd_water_value = String(payload).substring(3+cmd_water_commmand.length(), String(payload).length()); // New water meter value from user
+  String cmd_water_command = String(payload).substring(2, String(payload).indexOf("|", 3)); // Command type placed before second "|"
+  String cmd_water_value = String(payload).substring(3+cmd_water_command.length(), String(payload).length()); // New water meter value from user
   Serial.println("Received water: "+String(cmd_water_type));
-  Serial.println("Received comand: "+String(cmd_water_commmand));
+  Serial.println("Received command: "+String(cmd_water_command));
   Serial.println("Received value: "+String(cmd_water_value));
   if (cmd_water_type==WATER_CODE){ // Check if command assumes correct water meter type
-    if (cmd_water_commmand=="set"){
+    if (cmd_water_command=="set"){
       rtcMem.waterVal = cmd_water_value.toInt();
       feedbackMessage = "Current water meter value updated: " + String(rtcMem.waterVal);
     }
@@ -157,19 +157,19 @@ void onMqttPublish(uint16_t packetId) {// MQTT publish handler
 void setup()
 {
   Serial.begin(115200);
-    EEPROM.begin(512);
-  // Seting all pins as inputs:
+  EEPROM.begin(512);
+  // Setting all pins as inputs:
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   pinMode(WATER_PIN, INPUT_PULLUP);
   // Getting operating mode:
-  loadState = digitalRead(BUTTON_PIN); // Pressed = volage low level
+  loadState = digitalRead(BUTTON_PIN); // Pressed = active low
   Serial.println("\nIs MODE button pressed? " + String(!loadState));
   WiFi.mode(WIFI_AP_STA);// ESP in "station + access point" mode
 
   //----------MAIN (COUNTER) MODE-------------------------------------------------------------
   if (loadState) { // Button released
     Serial.println("\nESP8266 in MAIN mode!");
-    // Readig previous measures from RTC and storing them into rtcMem variable:
+    // Reading previous measurements from RTC and storing them into rtcMem variable:
     system_rtc_mem_read(WATER_VAL_ADDR, &rtcMem, 4);
     system_rtc_mem_read(WATER_OLD_VAL_ADDR, &rtcMemPrev, 4);
     system_rtc_mem_read(COUNT_STEP_ADDR, &countStep, 4);
@@ -189,8 +189,8 @@ void setup()
       countStep += 1;
     }
     // Checking if water meter pins state changed:
-    if (checkWaterCounter(WATER_PIN, PREV_WATER_STATE_ADDR)) { //Состояние счетчика холодной воды изменилось = истрачено еще 10 л
-      rtcMem.waterVal += 10; // 10 litters more on consumption
+    if (checkWaterCounter(WATER_PIN, PREV_WATER_STATE_ADDR)) { //Замыкание контакта счётчика
+      rtcMem.waterVal += 10; // 10 litres per pulse
     }
 
     // Writing all info into Serial:
@@ -205,9 +205,9 @@ void setup()
         ssid += char(EEPROM.read(i));
         password += char(EEPROM.read(32 + i));
       }
-      // Connectig to Wi-Fi:
+      // Connecting to Wi-Fi:
       Serial.println("Trying to connect to Wi-Fi...");
-      Serial.println("SSID: "+ String(ssid.c_str())+"; PASS: "+ String(password.c_str()));
+      Serial.println("SSID: " + ssid);
       
       WiFi.begin(ssid.c_str(), password.c_str());
       int c = 0;
@@ -230,7 +230,6 @@ void setup()
         mqttClient.onMessage(onMqttMessage);
         mqttClient.onPublish(onMqttPublish);
         mqttClient.setServer(IPAddress(MQTTServerIP), 1883);
-        // mqttClient.setKeepAlive(5).setCleanSession(false).setWill(MQTT_WATER_LASTWILL_TOPIC, 2, true, "Device is offline").setCredentials("username", "password").setClientId("m");
         mqttClient.setKeepAlive(5).setCleanSession(false);
         Serial.println("Connecting to MQTT...");
         Serial.println(IPAddress(MQTTServerIP));
@@ -274,7 +273,7 @@ void setup()
     }
 
     // Writing data into RTC memory:
-    Serial.println("Writings measures to RTC: " + String(rtcMem.waterVal));
+    Serial.println("Writing measurements to RTC: " + String(rtcMem.waterVal));
     system_rtc_mem_write(COUNT_STEP_ADDR, &countStep, 4); // Step number
     system_rtc_mem_write(WATER_VAL_ADDR, &rtcMem, 4); // Water meters measurements
     system_rtc_mem_write(WATER_OLD_VAL_ADDR, &rtcMemPrev, 4); // Previous water meters measurements
@@ -289,30 +288,27 @@ void setup()
     Serial.println("\nESP8266 in ALTERNATIVE mode!!! \n Creating Access Point:");
     Serial.println("Starting AP mode. SSID=");
     Serial.println(ssidAP);
-    Serial.println("PASSWORD=");
-    Serial.println(passwordAP);
     // Reading last saved in RTC values to show on web page:
     system_rtc_mem_read(WATER_VAL_ADDR, &rtcMem, 4);
-    // If shit in data - getting values from EEPROM (can be on the first run):
+    // Fall back to EEPROM when the RTC value is out of range.
     if (rtcMem.waterVal > 99999999 || rtcMem.waterVal < 0) {
-      for (int i = 0; i < 4; ++i) // Reafding EEPROM values (byte by byte)
+      for (int i = 0; i < 4; ++i) // Reading EEPROM values (byte by byte)
       {
         waterByte[i] = EEPROM.read(64 + i);
       }
       // Translating the meter values into numerical form into rtcMem:
       rtcMem.waterVal = waterByte[0] + 100 * waterByte[1] + 10000 * waterByte[2] + 1000000 * waterByte[3];
     }
-    // Reading Wi-Fi settings saved in EEPROM to show on web page:
+    // The setup page only needs the SSID.
     for (int i = 0; i < 32; ++i) // Getting home Wi-Fi SSID and PASS
     {
       ssid += char(EEPROM.read(i));
-      password += char(EEPROM.read(32 + i));
     }
     // Creating access point with params stored in sketch:
     WiFi.softAP(ssidAP, passwordAP);
     delay(10);
     server.on("/", D_AP_SER_Page); // Main HTML-page URL
-    server.on("/a", Get_Req);      // URL for page after "Submit" button selection
+    server.on("/a", HTTP_POST, Get_Req);      // URL for page after "Submit" button selection
     server.begin();
     delay(300);
   }
@@ -320,11 +316,11 @@ void setup()
 //********************************END SETUP BLOCK***********************
 
 
-// Function for checking if water meter contacts stage has changed:
+// Function for checking if water meter contact state has changed:
 bool checkWaterCounter(int gpioIn, int countAddrBool) { //Input pin number; RTC memory address with water meter state
   bool isChanged;
   int oldVal, curVal;
-  // Getting previos state stored in RTC memory:
+  // Getting previous state stored in RTC memory:
   system_rtc_mem_read(countAddrBool, &oldVal, 4);
   curVal = digitalRead(gpioIn); // Current water meter state
 
@@ -368,22 +364,21 @@ void D_AP_SER_Page() {
   s += st;
   s += "<p>";
   s += "Текущие настройки Wi-Fi: SSID=" + String(ssid);
-  s += " Password=" + String(password);
   s += "<p>";
   s += "<p>";
   s += "Данные отправляются в MQTT каждые " + String(SENDSEC) + " секунд.";
   s += "<p>";
-  s += "Текущие значения счетчиков: ХОЛОДНАЯ ВОДА=" + String(rtcMem.waterVal);
+  s += "Текущее показание счётчика в литрах: " + String(rtcMem.waterVal);
   s += "<p>";
-  s += "Имя топика MQTT с даннными: ";
+  s += "Имя топика MQTT с данными: ";
   s += MQTT_WATER_TOPIC;
   s += ". Имя топика MQTT для правки значений: ";
   s += MQTT_SUBSCR_TOPIC;
   s += ". Имя топика MQTT с подтверждениями от ESP: ";
   s += MQTT_FEEDBACK_TOPIC;
   s += ". Формат данных: '123456'.";
-  s += "<form method='get' action='a'><label>SSID: </label><input name='ssid' length=32><label>Pasword: </label><input name='pass' length=32><br />";
-  s += "<label>Water: </label><input name='waterInit' length=8><br /><input type='submit'>";
+  s += "<form method='post' action='a'><label>SSID: </label><input name='ssid' maxlength='32'><label>Password: </label><input type='password' name='pass' maxlength='32'><br />";
+  s += "<label>Water: </label><input name='waterInit' maxlength='8'><br /><input type='submit'>";
   s += "</form>";
   s += "</html>\r\n\r\n";
 
@@ -398,7 +393,6 @@ void Get_Req() {
   if (server.hasArg("ssid") && server.hasArg("pass")) {
     sssid = server.arg("ssid"); // Getting SSID from web form
     passs = server.arg("pass"); // Getting PASS from web form
-    Serial.println("Wi-Fi settigns from web-page: " + String(sssid) + "; " + String(passs));
   }
 
   String waterInit = ""; // Current water consumption variable
@@ -416,6 +410,10 @@ void Get_Req() {
     }
   }
 
+  if (sssid.length() > 32 || passs.length() > 32) {
+    server.send(400, "text/plain", "SSID and password must each fit in 32 bytes.");
+    return;
+  }
   if (sssid.length() > 1 && passs.length() > 1) {
     ClearEeprom(0, 64); // Deleting old SSID and PASS values from EEPROM
     delay(10);
@@ -429,10 +427,10 @@ void Get_Req() {
       EEPROM.write(32 + i, passs[i]);
     }
     EEPROM.commit();
-    Serial.println("Added to EEPROM: SSID=" + sssid + "; Pass=" + passs);
+    Serial.println("Wi-Fi settings saved to EEPROM");
   }
 
-  // Storing new water consuption values from web page:
+  // Storing new water consumption values from web page:
   if (waterInit.length() > 1) {
     ClearEeprom(64, 128); // Deleting old measures from EEPROM
     delay(10);
@@ -449,7 +447,7 @@ void Get_Req() {
     delay(100);
 
     // Checking that everything was saved correctly:
-    for (int i = 0; i < 4; ++i) // Raading EEPROM byte by byte
+    for (int i = 0; i < 4; ++i) // Reading EEPROM byte by byte
       {
         waterByte[i] = EEPROM.read(64 + i);
       }
@@ -460,7 +458,7 @@ void Get_Req() {
 
 
   String s = "\r\n\r\n<!DOCTYPE HTML>\r\n<html>";
-  s += "\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n<!head>\r\n";
+  s += "\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n";
   s += "\r\n<h1>Настройки загружены!</h1>";
   s += "<p>Данные успешно сохранены! Для штатной работы выключите и включите систему или просто нажмите кнопку RESET.</html>\r\n\r\n";
   server.send(200, "text/html", s);
