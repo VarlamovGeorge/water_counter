@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import sqlite3
@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from telegram import BotCommandScopeAllPrivateChats, BotCommandScopeChat
 from telegram.error import Forbidden, TelegramError
 from PIL import Image
 
@@ -235,15 +236,76 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await service.command(self.update(1, "/allow 2"), self.context)
         self.assertEqual(service.subscribers(), [1, 2, 3])
 
-    async def test_graph_private_and_available_from_stat(self):
+    async def test_menu_scopes_and_role_specific_help(self):
+        app = self.service.application()
+        await app.post_init(self.context)
+        common, owner = self.context.bot.set_my_commands.await_args_list
+        self.assertEqual(common.kwargs["scope"], BotCommandScopeAllPrivateChats())
+        self.assertEqual(owner.kwargs["scope"], BotCommandScopeChat(1))
+        self.assertEqual([name for name, _ in common.args[0]], ["help", "id"])
+        self.assertEqual([name for name, _ in owner.args[0]], ["help", "id", "admin"])
+        public = {"start", "help", "id", "subscribe", "consumption", "stat", "graph"}
+        admin = {"admin", "users", "allow", "deny"}
+        for codes in (None, (1, 2)):
+            self.cfg.MQTT_WATER_CODES = codes
+            service = WaterBot(self.cfg)
+            for chat in (1, 2):
+                update = self.update(chat, "/help")
+                await service.command(update, self.context)
+                reply = update.effective_message.reply_text.await_args
+                lines = [line for line in reply.args[0].splitlines() if line.startswith("/")]
+                expected = public.copy()
+                if chat == 1:
+                    expected.update(admin)
+                    if codes:
+                        expected.update(("setcold", "sethot"))
+                self.assertEqual({line.split()[0][1:] for line in lines}, expected)
+                self.assertTrue(all(line.partition(" — ")[2] for line in lines))
+                keyboard = reply.kwargs["reply_markup"].keyboard
+                self.assertEqual([b.text for row in keyboard for b in row],
+                                 ["/consumption", "/stat", "/graph"])
+
+    async def test_change_owner_clears_old_menu_and_preserves_disabled_reminders(self):
+        await self.service.setup_menu(self.context)
+        await self.select_setting("off")
+        self.cfg.ADMIN_CHAT_ID = None
+        service = WaterBot(self.cfg)
+        self.context.bot.reset_mock()
+        await service.setup_menu(self.context)
+        self.context.bot.delete_my_commands.assert_awaited_once_with(scope=BotCommandScopeChat(1))
+        self.context.bot.set_my_commands.assert_awaited_once()
+        await service.remind(self.context)
+        self.send.assert_not_awaited()
+        update = self.update(1, "/help")
+        await service.command(update, self.context)
+        self.assertNotIn("/admin", update.effective_message.reply_text.await_args.args[0])
+
+    async def test_four_consumption_periods(self):
+        periods = {"Week": 7, "Month": 30, "3 month": 90, "Year": 365}
+        menu = self.update(2, "/stat")
+        await self.service.command(menu, self.context)
+        keyboard = menu.effective_message.reply_text.await_args.kwargs["reply_markup"].keyboard
+        self.assertEqual([b.text for row in keyboard for b in row], list(periods))
+        with closing(self.service.connect()) as db, db:
+            for i, days in enumerate(periods.values(), 1):
+                date = self.now.return_value - timedelta(days=days)
+                db.execute("INSERT INTO WATER(DATE, TYPE, VALUE) VALUES (?,1,?)",
+                           (date.isoformat(timespec="milliseconds")+"Z", 120-i*10))
+        for i, (label, days) in enumerate(periods.items(), 1):
+            update = self.update(2, label)
+            await self.service.command(update, self.context)
+            reply = update.effective_message.reply_text.await_args
+            self.assertIn(f"за {days} дней", reply.args[0])
+            self.assertIn(f"Холодная вода — {i*10} л", reply.args[0])
+            self.assertIn("Горячая вода — недостаточно данных", reply.args[0])
+            self.assertEqual([b.text for b in reply.kwargs["reply_markup"].keyboard[0]],
+                             ["/consumption", "/stat", "/graph"])
+
+    async def test_graph_private_and_available_from_main_keyboard(self):
         for chat in [3, 4]:
             update = self.update(chat, "/graph")
             await self.service.command(update, self.context)
             update.effective_message.reply_photo.assert_not_awaited()
-        menu = self.update(2, "/stat")
-        await self.service.command(menu, self.context)
-        keyboard = menu.effective_message.reply_text.await_args.kwargs["reply_markup"].keyboard
-        self.assertIn("/graph", [b.text for row in keyboard for b in row])
         update = self.update(2, "/graph")
         await self.service.command(update, self.context)
         photo = update.effective_message.reply_photo.await_args.kwargs["photo"]
@@ -251,6 +313,80 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image.format, "PNG")
             image.verify()
         self.send.assert_not_awaited()
+
+    async def select_setting(self, key, chat=1):
+        update = self.update(chat, "remind|" + key)
+        update.callback_query.message = SimpleNamespace(
+            reply_text=AsyncMock(return_value=SimpleNamespace(message_id=55)))
+        await self.service.reminders.select(update, self.context)
+        return update.callback_query
+
+    async def reply_setting(self, text, chat=1, prompt=55):
+        update = self.update(chat, text)
+        update.effective_message.reply_to_message = SimpleNamespace(message_id=prompt)
+        await self.service.reminders.reply(update, self.context)
+        return update.effective_message.reply_text
+
+    async def test_reminder_panel_live_schedule_and_restart(self):
+        update = self.update(1, "/admin")
+        await self.service.command(update, self.context)
+        reply = update.effective_message.reply_text.await_args
+        self.assertIn("20–23", reply.args[0])
+        self.assertIn("00:00 МСК", reply.args[0])
+        buttons = reply.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual([b.callback_data for row in buttons for b in row],
+                         ["remind|days", "remind|time", "remind|url", "remind|off"])
+        app = self.service.application()
+        await app.job_queue.start()
+        try:
+            for key, value in [("time", "08:35"), ("days", "21-22"), ("url", "https://example.org/water")]:
+                await self.select_setting(key)
+                sent = await self.reply_setting(value)
+                self.assertIn("сохранены", sent.await_args.args[0])
+            self.assertEqual(len(app.job_queue.jobs()), 2)
+            self.assertEqual(self.service.reminders.job.next_t.strftime("%H:%M %z"), "08:35 +0300")
+        finally:
+            await app.job_queue.stop()
+        self.service = WaterBot(self.cfg)
+        self.assertEqual(self.service.reminders.when.strftime("%H:%M"), "08:35")
+        for day in (20, 21, 22, 23):
+            self.now.return_value = datetime(2026, 1, day, 8, 35)
+            await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1, 2, 1, 2])
+        self.assertIn("https://example.org/water", self.send.await_args.kwargs["text"])
+        await self.select_setting("off")
+        self.service = WaterBot(self.cfg)
+        self.now.return_value = datetime(2026, 2, 21, 8, 35)
+        self.send.reset_mock()
+        await self.service.remind(self.context)
+        self.send.assert_not_awaited()
+        await self.service.check_health(self.context)
+        self.assertEqual(self.recipients(), [1, 2])
+        await self.select_setting("on")
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1, 2, 1, 2])
+
+    async def test_reminder_settings_reject_invalid_values_and_unauthorized_edits(self):
+        before = self.service.reminders.panel()[0]
+        for key, value in [("days", "0-31"), ("days", "24-20"), ("days", "32"),
+                           ("time", "24:00"), ("time", "03:60"), ("url", "http://example.org"),
+                           ("url", "https://example.org\nmore"), ("url", "https://user@example.org"),
+                           ("url", "https://"), ("url", "https://example.org:99999")]:
+            await self.select_setting(key)
+            sent = await self.reply_setting(value)
+            self.assertIn("не изменены", sent.await_args.args[0])
+        denied = await self.select_setting("off", chat=2)
+        denied.edit_message_text.assert_not_awaited()
+        await self.select_setting("days")
+        await self.reply_setting("12-14", chat=2)
+        await self.reply_setting("12-14", prompt=17)
+        await self.service.command(self.update(1, "/admin"), self.context)
+        await self.reply_setting("12-14")
+        await self.select_setting("days")
+        with patch("python_bot.reminders.monotonic", return_value=1e15):
+            await self.reply_setting("12-14")
+        self.assertEqual(self.service.reminders.panel()[0], before)
+        self.assertEqual(WaterBot(self.cfg).reminders.panel()[0], before)
 
     def test_calendar_chart_boundaries_and_negative_ids(self):
         with closing(self.service.connect()) as db, db:
