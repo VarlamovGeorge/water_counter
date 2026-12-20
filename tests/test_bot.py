@@ -505,6 +505,59 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.service.remind(self.context)
         self.assertEqual(self.recipients(), [1, 2])
 
+    async def undo_reminder(self, confirmation, chat=1, sender=None):
+        edited = confirmation.edit_message_text.await_args
+        button, = edited.kwargs["reply_markup"].inline_keyboard[0]
+        self.assertEqual(button.text, "Я ещё не передал показания")
+        update = self.update(chat, button.callback_data)
+        query = update.callback_query
+        query.message = SimpleNamespace(text=edited.args[0])
+        query.from_user.id = sender or chat
+        await self.service.confirm(update, self.context)
+        return query
+
+    async def test_undo_confirmation_restores_only_own_reminders(self):
+        await self.service.remind(self.context)
+        confirmation = await self.answer_reminder(1, True)
+        await self.answer_reminder(2, True)
+        self.assertEqual(self.service.subscribers("2026-01"), [])
+        self.record(190)
+        self.service = WaterBot(self.cfg)
+        self.now.return_value = datetime(2026, 1, 20, 17)
+        unauthorized = await self.undo_reminder(confirmation, sender=2)
+        unauthorized.edit_message_text.assert_not_awaited()
+        self.assertEqual(self.service.subscribers("2026-01"), [])
+        undone = await self.undo_reminder(confirmation)
+        result = undone.edit_message_text.await_args
+        self.assertIsNone(result.kwargs["reply_markup"])
+        self.assertIn("Подтверждение отменено", result.args[0])
+        self.assertIn("21.01.2026 в 00:00 МСК", result.args[0])
+        self.assertIn("Холодная вода — 120 л", result.args[0])
+        self.assertIn("Горячая вода — 150 л", result.args[0])
+        self.assertNotIn("190 л", result.args[0])
+        duplicate = await self.undo_reminder(confirmation)
+        duplicate.edit_message_text.assert_not_awaited()
+        self.send.reset_mock()
+        self.now.return_value = datetime(2026, 1, 21)
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1])
+
+    async def test_old_undo_cannot_remove_next_month_confirmation(self):
+        await self.service.remind(self.context)
+        january = await self.answer_reminder(1, True)
+        self.now.return_value = datetime(2026, 2, 20)
+        self.send.reset_mock()
+        await self.service.remind(self.context)
+        february = await self.answer_reminder(1, True)
+        expired = await self.undo_reminder(january)
+        expired.edit_message_text.assert_not_awaited()
+        self.assertEqual(self.service.subscribers("2026-02"), [2])
+        self.service.reminders.save("enabled", "0")
+        undone = await self.undo_reminder(february)
+        self.assertIn("Напоминания отключены", undone.edit_message_text.await_args.args[0])
+        self.assertFalse(self.service.reminders.enabled)
+        self.assertEqual(self.service.subscribers("2026-02"), [1, 2])
+
     async def test_one_failed_chat_does_not_block_others(self):
         self.send.side_effect = [Forbidden("blocked"), None, Forbidden("blocked"), None]
         with self.assertLogs(level="WARNING"):

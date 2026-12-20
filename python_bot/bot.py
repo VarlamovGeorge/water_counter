@@ -345,16 +345,39 @@ class WaterBot:
         if period != now.strftime("%Y-%m"):
             await query.answer("Напоминание за прошлый месяц.")
             return
+        original = getattr(query.message, "text", None)
+        if not original:
+            await query.answer("Исходное сообщение недоступно. Статус не изменён.", show_alert=True)
+            return
+        keyboard = None
         if answer == "1":
             with closing(self.connect()) as db, db:
-                db.execute("INSERT OR REPLACE INTO REMINDER_CONFIRMATIONS (CHAT_ID, PERIOD) "
-                           "VALUES (?, ?)", (chat, period))
+                changed = db.execute(
+                    "INSERT INTO REMINDER_CONFIRMATIONS (CHAT_ID, PERIOD) VALUES (?, ?) "
+                    "ON CONFLICT(CHAT_ID) DO UPDATE SET PERIOD=excluded.PERIOD "
+                    "WHERE PERIOD <> excluded.PERIOD", (chat, period)).rowcount
+            if not changed:
+                await query.answer("За этот месяц передача уже подтверждена.")
+                return
             status = "Передача показаний подтверждена."
+            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(
+                "Я ещё не передал показания", callback_data=f"sent|{period}|undo")]])
         else:
-            # An earlier reminder can still have buttons after a later one was confirmed.
-            confirmed = chat not in self.subscribers(period)
-            status = ("За этот месяц передача уже подтверждена." if confirmed
-                      else "Показания пока не переданы.")
+            if answer == "undo":
+                with closing(self.connect()) as db, db:
+                    removed = db.execute(
+                        "DELETE FROM REMINDER_CONFIRMATIONS WHERE CHAT_ID=? AND PERIOD=?",
+                        (chat, period)).rowcount
+                if not removed:
+                    await query.answer("Подтверждение уже снято.")
+                    return
+                confirmed = False
+                status = "Подтверждение отменено. Показания пока не переданы."
+            else:
+                # Another reminder for this month may already have been confirmed.
+                confirmed = chat not in self.subscribers(period)
+                status = ("За этот месяц передача уже подтверждена." if confirmed
+                          else "Показания пока не переданы.")
             upcoming = self.reminders.next_after(now, period if confirmed else None)
             if upcoming:
                 status += f"\nСледующее напоминание по расписанию — {upcoming:%d.%m.%Y в %H:%M} МСК."
@@ -362,13 +385,9 @@ class WaterBot:
                 status += "\nНапоминания отключены."
 
         # Keep the original readings even if the meters or the configured URL have changed.
-        original = getattr(query.message, "text", None)
-        if not original:
-            await query.answer(status, show_alert=True)
-            return
-        readings = original.rsplit("\n", 2)[0]
+        readings = "\n".join(original.splitlines()[:len(NAMES)])
         await query.answer()
-        await query.edit_message_text(f"{readings}\n\n{status}")
+        await query.edit_message_text(f"{readings}\n\n{status}", reply_markup=keyboard)
 
     async def confirm_meter(self, update, context):
         await self.corrections.confirm(update, context, local_now())
@@ -380,7 +399,8 @@ class WaterBot:
         app.add_handler(CommandHandler(commands, self.command, filters=private))
         app.add_handler(MessageHandler(private & filters.Regex(PERIOD_PATTERN),
                                        self.command))
-        app.add_handler(CallbackQueryHandler(self.confirm, pattern=r"^sent\|\d{4}-\d{2}\|[01]$"))
+        app.add_handler(CallbackQueryHandler(
+            self.confirm, pattern=r"^sent\|\d{4}-\d{2}\|(?:[01]|undo)$"))
         if self.admin:
             app.add_handler(CallbackQueryHandler(
                 self.reminders.select, pattern=r"^remind\|(days|time|url|on|off)$"))
