@@ -295,15 +295,23 @@ class WaterBot:
             answer = format_readings(readings)
         await message.reply_text(answer, reply_markup=MENU)
 
-    async def broadcast(self, bot, text, period=None, keyboard=None):
+    async def broadcast(self, bot, text, reminder_day=None, keyboard=None):
         # Materialize recipients and close SQLite before waiting on Telegram.
+        period = reminder_day.strftime("%Y-%m") if reminder_day else None
+        deliveries = self.reminders.deliveries() if reminder_day else {}
         for chat in self.subscribers(period):
+            if reminder_day and not self.reminders.due_on(reminder_day, deliveries.get(chat)):
+                continue
             if chat not in self.allowed():
                 continue
             try:
                 await bot.send_message(chat_id=chat, text=text, reply_markup=keyboard)
+                if reminder_day:
+                    self.reminders.record_delivery(chat, reminder_day)
             except TelegramError as exc:
                 logging.warning("Notification failed: %s", type(exc).__name__)
+            except sqlite3.Error:
+                logging.exception("Could not save reminder delivery date")
 
     async def check_health(self, context):
         now = local_now()
@@ -319,7 +327,7 @@ class WaterBot:
 
     async def remind(self, context):
         now = local_now()
-        if not self.reminders.enabled or now.day not in self.reminders.days:
+        if not self.reminders.enabled or not self.reminders.days or now.day < self.reminders.days[0]:
             return
         readings = get_water(self.cfg.DB_PATH, now)
         if None in readings:
@@ -332,7 +340,7 @@ class WaterBot:
         ]])
         text = (format_readings(readings) +
                 f"\n{self.reminders.url}\nДанные отправлены?")
-        await self.broadcast(context.bot, text, period, keyboard)
+        await self.broadcast(context.bot, text, now.date(), keyboard)
 
     async def confirm(self, update, context):
         query = update.callback_query
@@ -378,7 +386,14 @@ class WaterBot:
                 confirmed = chat not in self.subscribers(period)
                 status = ("За этот месяц передача уже подтверждена." if confirmed
                           else "Показания пока не переданы.")
-            upcoming = self.reminders.next_after(now, period if confirmed else None)
+            last_sent = self.reminders.deliveries().get(chat)
+            # A reminder sent before the upgrade may have no recorded delivery yet.
+            if getattr(query.message, "date", None):
+                sent_on = query.message.date.astimezone(MOSCOW).date()
+                if last_sent is None or sent_on > last_sent:
+                    self.reminders.record_delivery(chat, sent_on)
+                    last_sent = sent_on
+            upcoming = self.reminders.next_after(now, period if confirmed else None, last_sent)
             if upcoming:
                 status += f"\nСледующее напоминание по расписанию — {upcoming:%d.%m.%Y в %H:%M} МСК."
             else:

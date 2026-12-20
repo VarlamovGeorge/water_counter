@@ -352,7 +352,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         for day in (20, 21, 22, 23):
             self.now.return_value = datetime(2026, 1, day, 8, 35)
             await self.service.remind(self.context)
-        self.assertEqual(self.recipients(), [1, 2, 1, 2])
+        self.assertEqual(self.recipients(), [1, 2, 1, 2, 1, 2])
         self.assertIn("https://example.org/water", self.send.await_args.kwargs["text"])
         await self.select_setting("off")
         self.service = WaterBot(self.cfg)
@@ -505,6 +505,104 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.service.remind(self.context)
         self.assertEqual(self.recipients(), [1, 2])
 
+    async def test_silence_and_no_extend_daily_until_each_chat_confirms(self):
+        self.now.return_value = datetime(2026, 1, 23)
+        await self.service.remind(self.context)
+        no = await self.answer_reminder(2, False)
+        self.assertIn("24.01.2026 в 00:00 МСК", no.edit_message_text.await_args.args[0])
+        self.service = WaterBot(self.cfg)
+        await self.service.command(self.update(4, "/subscribe"), self.context)
+        self.record(190)
+        for day in (24, 25):
+            self.send.reset_mock()
+            self.now.return_value = datetime(2026, 1, day)
+            await self.service.remind(self.context)
+            self.assertEqual(self.recipients(), [1, 2])
+            self.assertIn("190 л", self.send.await_args.kwargs["text"])
+        await self.answer_reminder(1, True)
+        no = await self.answer_reminder(2, False)
+        self.assertIn("26.01.2026 в 00:00 МСК", no.edit_message_text.await_args.args[0])
+        self.send.reset_mock()
+        self.now.return_value = datetime(2026, 1, 26)
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [2])
+        await self.answer_reminder(2, True)
+        self.send.reset_mock()
+        self.now.return_value = datetime(2026, 1, 27)
+        await self.service.remind(self.context)
+        self.send.assert_not_awaited()
+
+    async def test_undo_on_last_day_restarts_daily_reminders_at_configured_time(self):
+        self.service.reminders.save("time", "23:30")
+        self.now.return_value = datetime(2026, 1, 23, 23, 30)
+        await self.service.remind(self.context)
+        confirmed = await self.answer_reminder(1, True)
+        await self.answer_reminder(2, True)
+        self.now.return_value = datetime(2026, 1, 23, 23, 59)
+        undone = await self.undo_reminder(confirmed)
+        self.assertIn("24.01.2026 в 23:30 МСК", undone.edit_message_text.await_args.args[0])
+        self.send.reset_mock()
+        self.service = WaterBot(self.cfg)
+        self.now.return_value = datetime(2026, 1, 24, 23, 30)
+        await self.service.remind(self.context)
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1])
+        self.service.reminders.save("enabled", "0")
+        self.now.return_value = datetime(2026, 1, 25, 23, 30)
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1])
+
+    async def test_extension_expires_at_month_boundary_even_without_reply(self):
+        self.service.reminders.save("time", "23:30")
+        for day in (23, 30, 31):
+            self.send.reset_mock()
+            self.now.return_value = datetime(2026, 12, day, 23, 30)
+            await self.service.remind(self.context)
+            self.assertEqual(self.recipients(), [1, 2])
+            no = await self.answer_reminder(2, False)
+            expected = {23: "24.12.2026", 30: "31.12.2026", 31: "20.01.2027"}[day]
+            self.assertIn(expected + " в 23:30 МСК", no.edit_message_text.await_args.args[0])
+        self.service = WaterBot(self.cfg)
+        self.now.return_value = datetime(2027, 1, 1, 0, 1)
+        expired = await self.answer_reminder(1, True)
+        expired.edit_message_text.assert_not_awaited()
+        self.send.reset_mock()
+        for day in (1, 19):
+            self.now.return_value = datetime(2027, 1, day, 23, 30)
+            await self.service.remind(self.context)
+        self.send.assert_not_awaited()
+        self.now.return_value = datetime(2027, 1, 20, 23, 30)
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1, 2])
+
+    def test_extensions_respect_short_months_gaps_and_unstarted_cycles(self):
+        schedule = self.service.reminders
+        schedule.days = (20, 23)
+        for year, last in ((2026, 28), (2028, 29)):
+            sent = datetime(year, 2, 20).date()
+            self.assertEqual(schedule.next_after(datetime(year, 2, 20), last_sent=sent),
+                             datetime(year, 2, 23))
+            self.assertEqual(schedule.next_after(datetime(year, 2, last-1), last_sent=sent),
+                             datetime(year, 2, last))
+            self.assertEqual(schedule.next_after(datetime(year, 2, last), last_sent=sent),
+                             datetime(year, 3, 20))
+            self.assertEqual(schedule.next_after(datetime(year, 2, 24)),
+                             datetime(year, 3, 20))
+
+    async def test_legacy_reminder_reply_starts_extension_without_delivery_history(self):
+        with closing(self.service.connect()) as db, db:
+            db.execute("DROP TABLE REMINDER_DELIVERIES")
+        self.now.return_value = datetime(2026, 1, 23, 23, 45)
+        update = self.update(1, "sent|2026-01|0")
+        update.callback_query.message = SimpleNamespace(
+            text="Холодная вода — 120 л\nГорячая вода — 150 л\nhttps://example.org\nДанные отправлены?",
+            date=datetime(2026, 1, 23, 23, 30, tzinfo=self.service.reminders.when.tzinfo))
+        await self.service.confirm(update, self.context)
+        self.assertIn("24.01.2026", update.callback_query.edit_message_text.await_args.args[0])
+        self.now.return_value = datetime(2026, 1, 24)
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1])
+
     async def undo_reminder(self, confirmation, chat=1, sender=None):
         edited = confirmation.edit_message_text.await_args
         button, = edited.kwargs["reply_markup"].inline_keyboard[0]
@@ -559,13 +657,13 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.subscribers("2026-02"), [1, 2])
 
     async def test_one_failed_chat_does_not_block_others(self):
-        self.send.side_effect = [Forbidden("blocked"), None, Forbidden("blocked"), None]
+        self.send.side_effect = [Forbidden("blocked"), None, None, Forbidden("blocked"), None]
         with self.assertLogs(level="WARNING"):
             await self.service.remind(self.context)
             self.now.return_value = datetime(2026, 1, 25)
             await self.service.remind(self.context)
             await self.service.check_health(self.context)
-        self.assertEqual(self.recipients(), [1, 2, 1, 2])
+        self.assertEqual(self.recipients(), [1, 2, 2, 1, 2])
 
     async def test_private_access_and_no_broadcast_on_manual_request(self):
         for chat, text in [(3, "/consumption"), (3, "Week"), (5, "/subscribe"), (4, "Month")]:

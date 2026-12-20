@@ -1,7 +1,8 @@
 """Monthly reminder preferences for all subscribers, edited in the owner's chat."""
 
+from calendar import monthrange
 from contextlib import closing
-from datetime import time, timedelta
+from datetime import date, time, timedelta
 import re
 import sqlite3
 from time import monotonic
@@ -66,15 +67,41 @@ class Reminders:
         self.url = check_url(saved.get("url", DEFAULT_URL))
         self.enabled = saved.get("enabled", "1") == "1"
 
-    def next_after(self, now, confirmed_period=None):
+    def deliveries(self):
+        """Return the last successful reminder date for each chat."""
+        with closing(self.service.connect()) as db, db:
+            # Existing installations may predate delivery tracking.
+            db.execute("CREATE TABLE IF NOT EXISTS REMINDER_DELIVERIES "
+                       "(CHAT_ID INTEGER PRIMARY KEY, SENT_ON TEXT NOT NULL)")
+            return {chat: date.fromisoformat(day) for chat, day in
+                    db.execute("SELECT CHAT_ID, SENT_ON FROM REMINDER_DELIVERIES")}
+
+    def record_delivery(self, chat, day):
+        with closing(self.service.connect()) as db, db:
+            db.execute("INSERT INTO REMINDER_DELIVERIES (CHAT_ID, SENT_ON) VALUES (?, ?) "
+                       "ON CONFLICT(CHAT_ID) DO UPDATE SET SENT_ON=excluded.SENT_ON "
+                       "WHERE SENT_ON < excluded.SENT_ON", (chat, day.isoformat()))
+
+    def due_on(self, day, last_sent=None):
+        """Extend only a started, unconfirmed cycle through the last day of its month."""
+        if not self.enabled or not self.days or day.day < self.days[0] or day == last_sent:
+            return False
+        if day.day in self.days:
+            return True
+        if not last_sent or not day.replace(day=1) <= last_sent < day:
+            return False
+        end = monthrange(day.year, day.month)[1]
+        return not any(day.day < scheduled <= end for scheduled in self.days)
+
+    def next_after(self, now, confirmed_period=None, last_sent=None):
         """Find the next scheduled Moscow wall time for this chat."""
         if not self.enabled or not self.days:
             return None
         candidate = now.replace(hour=self.when.hour, minute=self.when.minute,
                                 second=0, microsecond=0)
         # Walk calendar days so a schedule like 31 skips February entirely.
-        while (candidate <= now or candidate.day not in self.days
-               or candidate.strftime("%Y-%m") == confirmed_period):
+        while (candidate <= now or candidate.strftime("%Y-%m") == confirmed_period
+               or not self.due_on(candidate.date(), last_sent)):
             candidate += timedelta(days=1)
         return candidate
 
@@ -88,6 +115,7 @@ class Reminders:
         status = "включены" if self.enabled and self.days else "выключены"
         text = (f"Напоминания для всех подписчиков {status}.\n"
                 f"Дни месяца — {days}\nВремя — {self.when:%H:%M} МСК\n"
+                "Без подтверждения напомню и после этих дат, ежедневно до конца месяца.\n"
                 f"Передача показаний — {self.url}")
         actions = [("Дни месяца", "days"), ("Время", "time"), ("Ссылка", "url")]
         buttons = [[InlineKeyboardButton(label, callback_data="remind|" + key)
