@@ -341,18 +341,34 @@ class WaterBot:
             await query.answer(DENIED)
             return
         _, period, answer = query.data.split("|")
-        if period != local_now().strftime("%Y-%m"):
+        now = local_now()
+        if period != now.strftime("%Y-%m"):
             await query.answer("Напоминание за прошлый месяц.")
             return
         if answer == "1":
             with closing(self.connect()) as db, db:
                 db.execute("INSERT OR REPLACE INTO REMINDER_CONFIRMATIONS (CHAT_ID, PERIOD) "
                            "VALUES (?, ?)", (chat, period))
-            text = "Передача показаний подтверждена."
+            status = "Передача показаний подтверждена."
         else:
-            text = "Ответ принят. Расписание напоминаний сохранено."
+            # An earlier reminder can still have buttons after a later one was confirmed.
+            confirmed = chat not in self.subscribers(period)
+            status = ("За этот месяц передача уже подтверждена." if confirmed
+                      else "Показания пока не переданы.")
+            upcoming = self.reminders.next_after(now, period if confirmed else None)
+            if upcoming:
+                status += f"\nСледующее напоминание по расписанию — {upcoming:%d.%m.%Y в %H:%M} МСК."
+            else:
+                status += "\nНапоминания отключены."
+
+        # Keep the original readings even if the meters or the configured URL have changed.
+        original = getattr(query.message, "text", None)
+        if not original:
+            await query.answer(status, show_alert=True)
+            return
+        readings = original.rsplit("\n", 2)[0]
         await query.answer()
-        await query.edit_message_text(text)
+        await query.edit_message_text(f"{readings}\n\n{status}")
 
     async def confirm_meter(self, update, context):
         await self.corrections.confirm(update, context, local_now())

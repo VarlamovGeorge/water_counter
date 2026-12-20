@@ -1,7 +1,7 @@
 """Monthly reminder preferences for all subscribers, edited in the owner's chat."""
 
 from contextlib import closing
-from datetime import time
+from datetime import time, timedelta
 import re
 import sqlite3
 from time import monotonic
@@ -65,6 +65,18 @@ class Reminders:
         self.when = self.when.replace(tzinfo=timezone)
         self.url = check_url(saved.get("url", DEFAULT_URL))
         self.enabled = saved.get("enabled", "1") == "1"
+
+    def next_after(self, now, confirmed_period=None):
+        """Find the next scheduled Moscow wall time for this chat."""
+        if not self.enabled or not self.days:
+            return None
+        candidate = now.replace(hour=self.when.hour, minute=self.when.minute,
+                                second=0, microsecond=0)
+        # Walk calendar days so a schedule like 31 skips February entirely.
+        while (candidate <= now or candidate.day not in self.days
+               or candidate.strftime("%Y-%m") == confirmed_period):
+            candidate += timedelta(days=1)
+        return candidate
 
     def panel(self):
         if not self.days:
