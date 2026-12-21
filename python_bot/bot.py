@@ -357,28 +357,24 @@ class WaterBot:
         if not original:
             await query.answer("Исходное сообщение недоступно. Статус не изменён.", show_alert=True)
             return
+        if answer in ("1", "undo"):
+            message_id = getattr(query.message, "message_id", None)
+            if not message_id:
+                await query.answer("Не удалось определить сообщение. Статус не изменён.")
+                return
+            changed = self.reminders.change_confirmation(
+                chat, period, message_id, undo=answer == "undo")
+            if not changed:
+                await query.answer("Эта кнопка отмены устарела. Статус не изменён."
+                                   if answer == "undo" else "За этот месяц передача уже подтверждена.")
+                return
         keyboard = None
         if answer == "1":
-            with closing(self.connect()) as db, db:
-                changed = db.execute(
-                    "INSERT INTO REMINDER_CONFIRMATIONS (CHAT_ID, PERIOD) VALUES (?, ?) "
-                    "ON CONFLICT(CHAT_ID) DO UPDATE SET PERIOD=excluded.PERIOD "
-                    "WHERE PERIOD <> excluded.PERIOD", (chat, period)).rowcount
-            if not changed:
-                await query.answer("За этот месяц передача уже подтверждена.")
-                return
             status = "Передача показаний подтверждена."
             keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(
                 "Я ещё не передал показания", callback_data=f"sent|{period}|undo")]])
         else:
             if answer == "undo":
-                with closing(self.connect()) as db, db:
-                    removed = db.execute(
-                        "DELETE FROM REMINDER_CONFIRMATIONS WHERE CHAT_ID=? AND PERIOD=?",
-                        (chat, period)).rowcount
-                if not removed:
-                    await query.answer("Подтверждение уже снято.")
-                    return
                 confirmed = False
                 status = "Подтверждение отменено. Показания пока не переданы."
             else:

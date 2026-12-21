@@ -67,6 +67,24 @@ class Reminders:
         self.url = check_url(saved.get("url", DEFAULT_URL))
         self.enabled = saved.get("enabled", "1") == "1"
 
+    def change_confirmation(self, chat, period, message_id, *, undo):
+        """Only the Telegram message that confirmed a period can undo it."""
+        with closing(self.service.connect()) as db, db:
+            columns = db.execute("PRAGMA table_info(REMINDER_CONFIRMATIONS)")
+            if "MESSAGE_ID" not in {row[1].upper() for row in columns}:
+                # Preserve existing confirmations without guessing their message IDs.
+                db.execute("ALTER TABLE REMINDER_CONFIRMATIONS ADD COLUMN MESSAGE_ID INTEGER")
+            if undo:
+                return db.execute(
+                    "DELETE FROM REMINDER_CONFIRMATIONS "
+                    "WHERE CHAT_ID=? AND PERIOD=? AND MESSAGE_ID=?",
+                    (chat, period, message_id)).rowcount
+            return db.execute(
+                "INSERT INTO REMINDER_CONFIRMATIONS (CHAT_ID, PERIOD, MESSAGE_ID) VALUES (?, ?, ?) "
+                "ON CONFLICT(CHAT_ID) DO UPDATE SET PERIOD=excluded.PERIOD, "
+                "MESSAGE_ID=excluded.MESSAGE_ID WHERE PERIOD <> excluded.PERIOD",
+                (chat, period, message_id)).rowcount
+
     def deliveries(self):
         """Return the last successful reminder date for each chat."""
         with closing(self.service.connect()) as db, db:

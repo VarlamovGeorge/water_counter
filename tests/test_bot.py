@@ -429,7 +429,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 if call.kwargs["chat_id"] == chat][index]
         button = sent["reply_markup"].inline_keyboard[0][0 if answer else 1]
         update = self.update(chat, button.callback_data)
-        update.callback_query.message = SimpleNamespace(text=sent["text"])
+        update.callback_query.message = SimpleNamespace(text=sent["text"], message_id=100+index)
         await self.service.confirm(update, self.context)
         return update.callback_query
 
@@ -609,7 +609,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(button.text, "Я ещё не передал показания")
         update = self.update(chat, button.callback_data)
         query = update.callback_query
-        query.message = SimpleNamespace(text=edited.args[0])
+        query.message = SimpleNamespace(text=edited.args[0], message_id=confirmation.message.message_id)
         query.from_user.id = sender or chat
         await self.service.confirm(update, self.context)
         return query
@@ -639,6 +639,40 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.now.return_value = datetime(2026, 1, 21)
         await self.service.remind(self.context)
         self.assertEqual(self.recipients(), [1])
+
+    async def test_stale_undo_cannot_remove_new_confirmation_in_same_month(self):
+        await self.service.remind(self.context)
+        first = await self.answer_reminder(1, True)
+        await self.undo_reminder(first)
+        self.now.return_value += timedelta(days=1)
+        await self.service.remind(self.context)
+        second = await self.answer_reminder(1, True, index=1)
+        self.service = WaterBot(self.cfg)
+        stale = await self.undo_reminder(first)
+        stale.edit_message_text.assert_not_awaited()
+        self.assertIn("устарела", stale.answer.await_args.args[0])
+        self.assertEqual(self.service.subscribers("2026-01"), [2])
+        await self.undo_reminder(second)
+        self.assertEqual(self.service.subscribers("2026-01"), [1, 2])
+
+    async def test_legacy_confirmation_stays_confirmed_without_a_message_id(self):
+        with closing(self.service.connect()) as db, db:
+            db.execute("DROP TABLE REMINDER_CONFIRMATIONS")
+            db.execute("CREATE TABLE REMINDER_CONFIRMATIONS (CHAT_ID INTEGER PRIMARY KEY, "
+                       "PERIOD TEXT NOT NULL)")
+            db.execute("INSERT INTO REMINDER_CONFIRMATIONS VALUES (1, '2026-01')")
+        self.service = WaterBot(self.cfg)
+        old = self.update(1, "sent|2026-01|undo")
+        old.callback_query.message = SimpleNamespace(text="Подтверждено", message_id=99)
+        await self.service.confirm(old, self.context)
+        old.callback_query.edit_message_text.assert_not_awaited()
+        self.assertEqual(self.service.subscribers("2026-01"), [2])
+        self.now.return_value = datetime(2026, 2, 20)
+        await self.service.remind(self.context)
+        confirmation = await self.answer_reminder(1, True)
+        self.assertEqual(self.service.subscribers("2026-02"), [2])
+        await self.undo_reminder(confirmation)
+        self.assertEqual(self.service.subscribers("2026-02"), [1, 2])
 
     async def test_old_undo_cannot_remove_next_month_confirmation(self):
         await self.service.remind(self.context)

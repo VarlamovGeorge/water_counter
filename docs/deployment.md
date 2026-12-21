@@ -48,6 +48,7 @@ sqlite3 /home/pi/dbs/water_counter.db '.tables'
 | `SUBSCRIBERS.DATE` | Дата подписки |
 | `REMINDER_CONFIRMATIONS.CHAT_ID` | ID личного чата с подтверждением |
 | `REMINDER_CONFIRMATIONS.PERIOD` | Последний подтверждённый месяц в формате `YYYY-MM` |
+| `REMINDER_CONFIRMATIONS.MESSAGE_ID` | ID сообщения Telegram, из которого можно отменить это подтверждение |
 | `REMINDER_DELIVERIES.CHAT_ID` | ID личного чата, куда отправлено напоминание |
 | `REMINDER_DELIVERIES.SENT_ON` | Дата последнего успешно отправленного напоминания по Москве в формате `YYYY-MM-DD` |
 
