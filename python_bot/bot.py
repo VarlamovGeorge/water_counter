@@ -31,6 +31,7 @@ else:
 
 
 MOSCOW = ZoneInfo("Europe/Moscow")
+REMINDER_GRACE_SECONDS = 15 * 60
 NAMES = ("Холодная вода", "Горячая вода")
 MENU = ReplyKeyboardMarkup([["/consumption", "/stat", "/graph"]], resize_keyboard=True)
 PERIOD_LABELS = (("Week", "Month"), ("3 month", "Year"))
@@ -329,6 +330,9 @@ class WaterBot:
         now = local_now()
         if not self.reminders.enabled or not self.reminders.days or now.day < self.reminders.days[0]:
             return
+        # A late evening job must not consume the next day's reminder after midnight.
+        if now.time() < self.reminders.when.replace(tzinfo=None):
+            return
         readings = get_water(self.cfg.DB_PATH, now)
         if None in readings:
             logging.warning("Waiting for both meters before sending a reminder")
@@ -422,7 +426,9 @@ class WaterBot:
                 self.confirm_meter, pattern=r"^meter\|[12]\|[0-9a-f]{20}\|[01]$"))
             app.job_queue.run_repeating(self.corrections.check, interval=60, first=10)
         app.job_queue.run_repeating(self.check_health, interval=self.cfg.HEALTH_CHECK_TIME_SEC)
-        self.reminders.job = app.job_queue.run_daily(self.remind, time=self.reminders.when)
+        self.reminders.job = app.job_queue.run_daily(
+            self.remind, time=self.reminders.when,
+            job_kwargs={"misfire_grace_time": REMINDER_GRACE_SECONDS})
         return app
 
 

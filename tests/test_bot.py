@@ -1,5 +1,6 @@
+import asyncio
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sqlite3
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
 from telegram import BotCommandScopeAllPrivateChats, BotCommandScopeChat
 from telegram.error import Forbidden, TelegramError
 from PIL import Image
@@ -712,6 +714,48 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.service.command(update, self.context)
         self.assertIn("120 л", update.effective_message.reply_text.await_args.args[0])
         self.send.assert_not_awaited()
+
+    async def test_daily_job_tolerates_delay_after_rescheduling(self):
+        self.service.remind = AsyncMock()
+        self.service.remind.__name__ = "remind"  # JobQueue reads this even on Python 3.9.
+        app = self.service.application()
+        queue = app.job_queue
+        finished = asyncio.Event()
+        events = []
+
+        def listen(event):
+            if event.job_id == self.service.reminders.job.job.id:
+                events.append(event.code)
+                finished.set()
+
+        queue.scheduler.add_listener(listen, EVENT_JOB_EXECUTED | EVENT_JOB_MISSED)
+        await queue.start()
+        try:
+            job = self.service.reminders.job.job
+            self.assertEqual(job.misfire_grace_time, 900)
+            future = datetime.now(self.service.reminders.when.tzinfo) + timedelta(hours=1)
+            self.service.reminders.save("time", future.strftime("%H:%M"))
+            for delay in (2, 890):
+                finished.clear()
+                job.modify(next_run_time=datetime.now(timezone.utc) - timedelta(seconds=delay))
+                await asyncio.wait_for(finished.wait(), timeout=5)
+            finished.clear()
+            with self.assertLogs("apscheduler", level="WARNING"):
+                job.modify(next_run_time=datetime.now(timezone.utc) - timedelta(seconds=901))
+                await asyncio.wait_for(finished.wait(), timeout=5)
+            self.assertEqual(events, [EVENT_JOB_EXECUTED, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED])
+            self.assertEqual(self.service.remind.await_count, 2)
+        finally:
+            await queue.stop()
+
+    async def test_late_job_after_midnight_does_not_replace_evening_reminder(self):
+        self.service.reminders.save("time", "23:55")
+        self.now.return_value = datetime(2026, 1, 21, 0, 3)
+        await self.service.remind(self.context)
+        self.send.assert_not_awaited()
+        self.now.return_value = datetime(2026, 1, 21, 23, 56)
+        await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1, 2])
 
     async def test_missing_readings_and_real_job_queue(self):
         with closing(self.service.connect()) as db, db:
