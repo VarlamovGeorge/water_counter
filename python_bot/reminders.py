@@ -3,6 +3,7 @@
 from calendar import monthrange
 from contextlib import closing
 from datetime import date, time, timedelta
+import logging
 import re
 import sqlite3
 from time import monotonic
@@ -28,6 +29,22 @@ def parse_days(text):
         if 1 <= start <= end <= 31:
             return tuple(range(start, end + 1))
     raise ValueError("Нужны дни от 1 до 31 в пределах одного месяца, например 20-23.")
+
+
+def _delivery_text(raw):
+    # Invalid UTF-8 in one SQLite TEXT field must not stop iteration over other chats.
+    return raw.decode("utf-8", errors="replace")
+
+
+def _delivery_date(value):
+    """Accept only the YYYY-MM-DD values written by this bot, across Python versions."""
+    if not isinstance(value, str) or len(value) != 10:
+        return None
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return None
+    return day if day.isoformat() == value else None
 
 
 def check_url(text):
@@ -85,20 +102,41 @@ class Reminders:
                 "MESSAGE_ID=excluded.MESSAGE_ID WHERE PERIOD <> excluded.PERIOD",
                 (chat, period, message_id)).rowcount
 
-    def deliveries(self):
+    def deliveries(self, *, check=False):
         """Return the last successful reminder date for each chat."""
         with closing(self.service.connect()) as db, db:
-            # Existing installations may predate delivery tracking.
-            db.execute("CREATE TABLE IF NOT EXISTS REMINDER_DELIVERIES "
-                       "(CHAT_ID INTEGER PRIMARY KEY, SENT_ON TEXT NOT NULL)")
-            return {chat: date.fromisoformat(day) for chat, day in
-                    db.execute("SELECT CHAT_ID, SENT_ON FROM REMINDER_DELIVERIES")}
+            if check:
+                columns = db.execute("PRAGMA table_info(REMINDER_DELIVERIES)")
+                if [row[1].upper() for row in columns if row[5]] != ["CHAT_ID"]:
+                    raise ValueError("Проверьте таблицу и первичный ключ CHAT_ID по database/schema.sql.")
+            else:
+                # Existing installations may predate delivery tracking.
+                db.execute("CREATE TABLE IF NOT EXISTS REMINDER_DELIVERIES "
+                           "(CHAT_ID INTEGER PRIMARY KEY, SENT_ON TEXT NOT NULL)")
+            db.text_factory = _delivery_text
+            result = {}
+            for chat, value in db.execute("SELECT CHAT_ID, SENT_ON FROM REMINDER_DELIVERIES"):
+                day = _delivery_date(value)
+                if day is None:
+                    if check:
+                        raise ValueError(f"Некорректная дата SENT_ON для CHAT_ID={chat}. Ожидается YYYY-MM-DD.")
+                    logging.warning("Invalid REMINDER_DELIVERIES.SENT_ON for CHAT_ID=%s", chat)
+                    continue
+                result[chat] = day
+            return result
 
     def record_delivery(self, chat, day):
         with closing(self.service.connect()) as db, db:
+            # Never let a malformed value sort above every valid date and prevent recovery.
+            db.text_factory = _delivery_text
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT SENT_ON FROM REMINDER_DELIVERIES WHERE CHAT_ID=?", (chat,)).fetchone()
+            previous = _delivery_date(row[0]) if row else None
+            if previous is not None and previous >= day:
+                return
             db.execute("INSERT INTO REMINDER_DELIVERIES (CHAT_ID, SENT_ON) VALUES (?, ?) "
-                       "ON CONFLICT(CHAT_ID) DO UPDATE SET SENT_ON=excluded.SENT_ON "
-                       "WHERE SENT_ON < excluded.SENT_ON", (chat, day.isoformat()))
+                       "ON CONFLICT(CHAT_ID) DO UPDATE SET SENT_ON=excluded.SENT_ON",
+                       (chat, day.isoformat()))
 
     def due_on(self, day, last_sent=None):
         """Extend only a started, unconfirmed cycle through the last day of its month."""

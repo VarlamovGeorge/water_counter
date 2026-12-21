@@ -405,26 +405,63 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[-2][1:], (20, None, True))
         self.assertEqual(rows[-1][1:], (20, -10, False))
 
-    def test_check_from_another_directory(self):
+    def run_config_check(self):
         settings = self.path.with_name("settings.py")
         settings.write_text((ROOT / "python_bot/settings.example.py").read_text("utf-8")
                             + f"\nAPI_KEY='123:fake'\nDB_PATH={str(self.path)!r}\n", "utf-8")
+        return subprocess.run(
+            [sys.executable, "-B", str(ROOT / "python_bot/bot.py"), "--check"],
+            cwd=self.path.parent, capture_output=True,
+            env=dict(os.environ, WATER_BOT_CONFIG=str(settings)))
 
-        def check():
-            return subprocess.run(
-                [sys.executable, "-B", str(ROOT / "python_bot/bot.py"), "--check"],
-                cwd=self.path.parent, capture_output=True,
-                env=dict(os.environ, WATER_BOT_CONFIG=str(settings)))
-
+    def test_check_from_another_directory(self):
         with closing(self.service.connect()) as db:
             db.execute("DROP TABLE REMINDER_CONFIRMATIONS")
-            self.assertNotEqual(check().returncode, 0)
+            self.assertNotEqual(self.run_config_check().returncode, 0)
             db.executescript(SCHEMA)
             db.executescript(SCHEMA)
-        result = check()
+        result = self.run_config_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.service.subscribers(), [1, 2])
         self.assertEqual(self.service.subscribers("2026-01"), [1, 2])
+
+    def test_check_reports_invalid_or_missing_delivery_history_without_repair(self):
+        with closing(self.service.connect()) as db, db:
+            db.execute("INSERT INTO REMINDER_DELIVERIES VALUES (2, '2026-02-29')")
+        result = self.run_config_check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"REMINDER_DELIVERIES", result.stderr)
+        self.assertIn(b"CHAT_ID=2", result.stderr)
+        with closing(self.service.connect()) as db, db:
+            self.assertEqual(db.execute("SELECT SENT_ON FROM REMINDER_DELIVERIES").fetchone(),
+                             ("2026-02-29",))
+            db.execute("DROP TABLE REMINDER_DELIVERIES")
+        result = self.run_config_check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"REMINDER_DELIVERIES", result.stderr)
+        with closing(self.service.connect()) as db:
+            self.assertEqual(db.execute("PRAGMA table_info(REMINDER_DELIVERIES)").fetchall(), [])
+
+    async def test_bad_delivery_dates_do_not_block_other_chats_or_invent_extensions(self):
+        with closing(self.service.connect()) as db, db:
+            db.executemany("INSERT INTO REMINDER_DELIVERIES VALUES (?, ?)",
+                           [(1, "broken"), (2, "2026-01-23"), (3, "20260228"), (4, b"bad")])
+            db.execute("INSERT INTO REMINDER_DELIVERIES VALUES (5, CAST(X'FF' AS TEXT))")
+        self.now.return_value = datetime(2026, 1, 24)
+        with self.assertLogs(level="WARNING") as logs:
+            await self.service.remind(self.context)
+        self.assertEqual(len(logs.output), 4)
+        self.assertEqual(self.recipients(), [2])
+        self.send.reset_mock()
+        self.now.return_value = datetime(2026, 2, 20)
+        with self.assertLogs(level="WARNING"):
+            await self.service.remind(self.context)
+            await self.service.remind(self.context)
+        self.assertEqual(self.recipients(), [1, 2])
+        today = self.now.return_value.date()
+        self.service.reminders.record_delivery(1, today - timedelta(days=1))
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(self.service.reminders.deliveries(), {1: today, 2: today})
 
     async def answer_reminder(self, chat, answer, index=0):
         sent = [call.kwargs for call in self.send.await_args_list

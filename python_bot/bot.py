@@ -436,8 +436,13 @@ if __name__ == "__main__":
     os.umask(0o077)
     if sys.argv[1:] not in ([], ["--check"]):
         raise SystemExit("Usage: bot.py [--check]")
-    app = WaterBot(load_settings()).application()
+    service = WaterBot(load_settings())
+    app = service.application()
     if sys.argv[1:] == ["--check"]:
+        try:
+            service.reminders.deliveries(check=True)
+        except (ValueError, sqlite3.Error) as exc:
+            raise SystemExit(f"Ошибка проверки REMINDER_DELIVERIES: {exc}") from None
         print("Настройки, схема SQLite и планировщик проверены. Telegram не подключался.")
     else:
         logging.basicConfig(filename=Path(__file__).with_name("bot.log"), encoding="utf-8",
