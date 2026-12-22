@@ -14,10 +14,12 @@ if __package__:
     from . import alerts
     from .health import duration
     from .reading_checks import NAMES, parse_date
+    from .readings import sample_time
 else:
     import alerts
     from health import duration
     from reading_checks import NAMES, parse_date
+    from readings import sample_time
 
 
 THRESHOLD = 10
@@ -178,17 +180,24 @@ class Away:
         if pending:
             return
         samples = db.execute("""
-            SELECT w.ID, w.DATE, w.VALUE, c.receipt_id FROM readings.WATER w
+            SELECT w.ID, w.DATE, w.VALUE, c.receipt_id FROM readings.WATER w NOT INDEXED
             LEFT JOIN reading_corrections c ON c.kind=w.TYPE AND c.receipt_id=w.ID
-            WHERE w.ID>? AND w.TYPE=? AND typeof(w.VALUE)='integer' AND w.DATE BETWEEN ? AND ?
-            ORDER BY w.ID""", (line["last_id"], kind, row["started"], cutoff))
+            WHERE w.ID>? AND w.TYPE=? ORDER BY w.ID""", (line["last_id"], kind))
         count, initial, value, total = line["samples"], line["initial"], line["value"], line["total"]
         first_date = line["first_date"]
-        previous = parse_date(line["measured"] or row["started"])
+        last_id, measured = line["last_id"], line["measured"]
+        previous = parse_date(measured or row["started"])
         incomplete = line["incomplete"]
         growth = None
-        for last_id, measured, new, correction in samples:
-            current = parse_date(measured)
+        for row_id, date, new, correction in samples:
+            current = sample_time(date, new)
+            if current is None:
+                incomplete = True
+                last_id = row_id
+                continue
+            if date < row["started"] or date > cutoff:
+                continue
+            last_id, measured = row_id, date
             if (current - previous).total_seconds() > self.service.health.settings["esp_limit"]:
                 incomplete = True
             previous = current
@@ -203,7 +212,7 @@ class Away:
                 growth = (value, new, measured)
             count += 1
             value = new
-        if count == line["samples"]:
+        if last_id == line["last_id"]:
             return
         db.execute("""UPDATE away_lines SET last_id=?, initial=?, first_date=?, value=?, measured=?,
                       samples=?, total=?, incomplete=? WHERE kind=?""",

@@ -170,7 +170,7 @@ class Health:
         if not self.enabled("esp"):
             return
         stamp = self.stamp(now)
-        readings = get_water(self.cfg.DB_PATH, now)
+        readings = get_water(self.cfg.DB_PATH, now, real_only=True)
         with closing(self.service.permissions()) as db, db:
             for sensor, reading in zip(WATER, readings):
                 name = WATER[sensor]
@@ -254,7 +254,7 @@ class Health:
         if self.service.away.enabled():
             lines.append("🏝 Включён режим «Никого нет дома»")
         try:
-            readings = get_water(self.cfg.DB_PATH, now)
+            readings = get_water(self.cfg.DB_PATH, now, real_only=True)
         except (sqlite3.Error, ValueError, OSError):
             lines.append("⚪ Не удалось прочитать показания из SQLite")
         else:

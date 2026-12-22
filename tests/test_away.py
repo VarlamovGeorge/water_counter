@@ -209,6 +209,42 @@ class AwayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.tick())
         self.assertIsNone(self.service.away.snapshot()[1])
 
+    async def test_bad_date_does_not_block_other_meter_restart_or_deadline(self):
+        self.service.away.start("0", self.now + timedelta(minutes=10))
+        self.add(1, 100)
+        self.add(2, 200)
+        await self.tick()
+        with closing(self.service.connect()) as db, db:
+            db.execute("INSERT INTO WATER(DATE,TYPE,VALUE) VALUES ('2026-12-31T12:05:xx.000Z',1,900)")
+        self.add(2, 220, minutes=7)
+        messages = await self.tick(8)
+        self.assertCountEqual([m["chat_id"] for m in messages], [11, 22])
+        self.assertIn("200 → 220", messages[0]["text"])
+        self.service = WaterBot(self.cfg)
+        self.add(1, 110, minutes=1)
+        messages = await self.tick(3)
+        summary, = [m["text"] for m in messages if m["chat_id"] == 11]
+        self.assertIn("данные неполные", summary)
+        self.assertIn("расход 10 л", summary)
+        self.assertIn("расход 20 л", summary)
+        self.assertFalse(self.service.away.enabled())
+
+    async def test_bad_first_and_last_sample_do_not_prevent_manual_stop(self):
+        self.service.away.start("0", None)
+        self.add(1, "err")
+        self.add(2, 200)
+        self.assertFalse(await self.tick())
+        self.add(1, 100)
+        self.add(1, 100)
+        self.add(2, 200)
+        with closing(self.service.connect()) as db, db:
+            db.execute("INSERT INTO WATER(DATE,TYPE,VALUE) VALUES ('2026-12-31T12:00:xx.000Z',2,800)")
+        self.now += timedelta(minutes=1)
+        summary = self.service.away.process(stop=self.service.away.snapshot()[0])
+        self.assertEqual(summary.count("данные неполные"), 2)
+        self.assertNotIn("не зарегистрирован", summary)
+        self.assertFalse(self.service.away.enabled())
+
     async def test_zero_summary_requires_fresh_readings_on_both_lines(self):
         for minutes in (30, 180):
             key, _ = self.service.away.snapshot()

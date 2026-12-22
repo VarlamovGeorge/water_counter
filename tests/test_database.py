@@ -40,6 +40,13 @@ class DatabaseTests(unittest.TestCase):
         self.assertIsNone(hot)
         self.assertEqual(get_water(self.path, NOW, 7), (None, None))
 
+    def test_interpolated_reading_stays_available_to_statistics_only(self):
+        self.insert(('2026-01-30T12:00:00.000Z', 1, 100))
+        with self.db:
+            self.db.execute("INSERT INTO WATER VALUES (-1,'2026-01-31T11:00:00.000Z',1,150)")
+        self.assertEqual(get_water(self.path, NOW)[0].value, 150)
+        self.assertEqual(get_water(self.path, NOW, real_only=True)[0].value, 100)
+
     def test_cutoff_duplicate_timestamps_and_deltas(self):
         self.insert(
             ('2026-01-01T12:00:00.500Z', 1, 100),

@@ -115,6 +115,61 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         await self.service.health.check_esp(self.ctx)
         await self.service.health.dispatch(self.ctx)
 
+    async def test_invalid_water_rows_do_not_block_progress_or_alerts(self):
+        self.add_reading(1, 100, age=120)
+        self.add_reading(1, "err", age=60)
+        self.add_reading(2, 400)
+        await self.check_readings()
+        with closing(self.service.permissions()) as db:
+            self.assertEqual(db.execute("SELECT last_id FROM reading_progress WHERE kind=1").fetchone(), (1,))
+        self.now += timedelta(minutes=30)
+        for value in ("err", -50, 1.5, None):
+            self.add_reading(1, value)
+        with closing(self.service.connect()) as db, db:
+            db.execute("INSERT INTO WATER(DATE, TYPE, VALUE) VALUES (?,1,5000)",
+                       ("2026-12-21T12:15:xx.000Z",))
+        await self.check_readings()
+        self.send.assert_not_awaited()
+        self.service = WaterBot(self.cfg)
+        self.now += timedelta(minutes=30)
+        self.add_reading(1, 300)
+        self.add_reading(2, 390)
+        await self.check_readings()
+        self.assertIn("100 → 300", self.last())
+        self.assertIn("400 → 390", self.last())
+        await self.check_readings()
+        self.assertEqual(self.recipients(), [11, 22])
+
+    async def test_invalid_cursor_from_older_version_recovers(self):
+        with closing(self.service.permissions()) as db, db:
+            db.execute("INSERT INTO reading_progress VALUES (1,1,'bad','bad','bad',1)")
+        self.add_reading(1, 10)
+        self.add_reading(2, 20)
+        await self.check_readings()
+        self.add_reading(1, 210)
+        await self.check_readings()
+        self.assertIn("10 → 210", self.last())
+
+    async def test_esp_ignores_interpolations_and_invalid_samples_until_real_recovery(self):
+        self.add_reading(1, 100, age=10800)
+        self.add_reading(2, 200)
+        await self.esp()
+        self.now += timedelta(minutes=10)
+        with closing(self.service.connect()) as db, db:
+            db.execute("INSERT INTO WATER(ID, DATE, TYPE, VALUE) VALUES (-1,?,1,120)",
+                       (self.now.isoformat(timespec="milliseconds") + "Z",))
+            db.execute("INSERT INTO WATER(DATE, TYPE, VALUE) VALUES ('2026-12-21T12:09:xx.000Z',1,140)")
+        self.add_reading(1, "invalid")
+        await self.esp()
+        self.send.assert_awaited_once()
+        self.assertIn("🔴 Холодная вода", self.service.health.status())
+        self.assertIn("🟢 Горячая вода", self.service.health.status())
+        self.add_reading(1, 130)
+        await self.esp()
+        self.assertIn("восстановлено", self.last())
+        self.assertIn("130 л", self.last())
+        self.assertIn("🟢 Холодная вода", self.service.health.status())
+
     async def test_reading_checks_ignore_old_rows_and_compare_all_new_samples(self):
         self.add_reading(1, 999, 300)
         self.add_reading(1, 120)

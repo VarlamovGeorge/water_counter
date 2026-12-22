@@ -9,8 +9,10 @@ import sqlite3
 
 if __package__:
     from . import alerts
+    from .readings import parse_meter_date, sample_time
 else:
     import alerts
+    from readings import parse_meter_date, sample_time
 
 
 NAMES = {1: "Холодная вода", 2: "Горячая вода"}
@@ -50,12 +52,16 @@ def parse_date(value):
 
 
 def baseline(db, kind, cutoff):
-    row = db.execute(
-        "SELECT ID, DATE FROM readings.WATER WHERE TYPE=? AND ID>0 AND VALUE IS NOT NULL "
-        "AND DATE<=? ORDER BY DATE DESC, ID DESC LIMIT 1", (kind, cutoff)).fetchone()
-    if row:
+    rows = db.execute(
+        "SELECT ID, DATE, VALUE FROM readings.WATER WHERE TYPE=? AND ID>0 "
+        "AND DATE<=? ORDER BY DATE DESC, ID DESC", (kind, cutoff))
+    for row_id, date, value in rows:
+        if sample_time(date, value) is None:
+            continue
         db.execute("INSERT OR REPLACE INTO reading_progress VALUES (?,?,?,?,?,?)",
-                   (kind, row[0], row[1], row[1], row[1], row[0]))
+                   (kind, row_id, date, date, date, row_id))
+        return
+    db.execute("DELETE FROM reading_progress WHERE kind=?", (kind,))
 
 
 class RollingIncrease:
@@ -99,6 +105,10 @@ def inspect_meter(db, health, kind, now):
         baseline(db, kind, cutoff)
         return
     last_id, measured_at, unchanged, first_date, first_id = cursor
+    # Older versions could save an invalid first sample as the cursor.
+    if any(parse_meter_date(date) is None for date in (measured_at, unchanged, first_date)):
+        baseline(db, kind, cutoff)
+        return
     # Rebuild both windows across restarts without sending alerts for processed samples.
     lower = (parse_date(measured_at) - WINDOWS["day"]).isoformat(timespec="milliseconds") + "Z"
     rows = db.execute(
@@ -119,7 +129,9 @@ def inspect_meter(db, health, kind, now):
     gap_limit = health.settings["esp_limit"]
     for row in rows:
         row_id, date, value, correction = row
-        current = parse_date(date)
+        current = sample_time(date, value)
+        if current is None:
+            continue
         if before is None and (date, row_id) > (measured_at, last_id):
             break
         for key, window in windows.items():
