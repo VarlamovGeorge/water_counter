@@ -337,7 +337,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("00:00 МСК", reply.args[0])
         buttons = reply.kwargs["reply_markup"].inline_keyboard
         self.assertEqual([b.callback_data for row in buttons for b in row],
-                         ["remind|days", "remind|time", "remind|url", "remind|off", "health|menu"])
+                         ["remind|days", "remind|time", "remind|url", "remind|off", "health|menu",
+                          "readings|menu"])
         app = self.service.application()
         await app.job_queue.start()
         try:

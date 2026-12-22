@@ -1,14 +1,16 @@
-"""Durable equipment incidents and undelivered notifications in access.sqlite3."""
+"""Durable incidents, pending messages and per-recipient delivery in access.sqlite3."""
 
 from contextlib import closing
 import logging
 from typing import NamedTuple, Optional
 
-from telegram.error import TelegramError
+from telegram.error import Forbidden, TelegramError
 
 
+READING_SENSORS = {key: (key + "1", key + "2") for key in ("drop", "hour", "day", "idle")}
+READING_KEYS = {sensor for pair in READING_SENSORS.values() for sensor in pair}
 SENSORS = {"esp": ("cold", "hot"), "cpu": ("cpu",), "disk": ("disk",),
-           "boot": ("boot",), "restart": ("restart",)}
+           "boot": ("boot",), "restart": ("restart",), **READING_SENSORS}
 
 
 class Incident(NamedTuple):
@@ -33,6 +35,10 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS health_runtime (
             id INTEGER PRIMARY KEY CHECK(id=1), boot_id TEXT NOT NULL, restart_sent INTEGER
         );
+        CREATE TABLE IF NOT EXISTS reading_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, sensor TEXT NOT NULL,
+            chat_id INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(sensor, chat_id)
+        );
     """)
 
 
@@ -45,8 +51,14 @@ def enqueue(db, sensor, text, sample_at=None):
 
 def clear(db, group):
     for sensor in SENSORS[group]:
-        db.execute("DELETE FROM health_pending WHERE sensor=?", (sensor,))
-        db.execute("DELETE FROM health_incidents WHERE sensor=?", (sensor,))
+        clear_sensor(db, sensor)
+
+
+def clear_sensor(db, sensor):
+    db.execute("DELETE FROM health_pending WHERE sensor=?", (sensor,))
+    db.execute("DELETE FROM health_incidents WHERE sensor=?", (sensor,))
+    if sensor in READING_KEYS:
+        db.execute("DELETE FROM reading_outbox WHERE sensor=?", (sensor,))
 
 
 def incident(db, sensor):
@@ -92,12 +104,53 @@ def startup(db, boot_id, now, boot_text, restart_text, cooldown):
             enqueue(db, "restart", restart_text)
 
 
+def queue_readings(service, keys, now):
+    """Snapshot the audience once. A later subscriber should not receive old alerts."""
+    recipients = set(service.subscribers()) | {service.admin}
+    with closing(service.permissions()) as db, db:
+        for key in keys:
+            row = db.execute("SELECT sensor, text FROM health_pending WHERE id=?", (key,)).fetchone()
+            if not row:
+                continue
+            sensor, text = row
+            db.executemany("INSERT OR REPLACE INTO reading_outbox(sensor, chat_id, text) VALUES (?,?,?)",
+                           ((sensor, chat, text) for chat in recipients))
+            db.execute("DELETE FROM health_pending WHERE id=?", (key,))
+            db.execute("UPDATE health_incidents SET notified_at=? WHERE sensor=?", (now, sensor))
+
+
+async def deliver_readings(service, bot):
+    with closing(service.permissions()) as db:
+        chats = [row[0] for row in db.execute("SELECT DISTINCT chat_id FROM reading_outbox ORDER BY chat_id")]
+    for chat in chats:
+        # Recheck access after every network wait, including retries after a restart.
+        with closing(service.permissions()) as db:
+            items = db.execute("SELECT id, text FROM reading_outbox WHERE chat_id=? ORDER BY id",
+                               (chat,)).fetchall()
+        if not items:
+            continue
+        if chat == service.admin or chat in service.subscribers():
+            try:
+                await bot.send_message(chat_id=chat, text="\n\n".join(row[1] for row in items))
+            except Forbidden:
+                logging.warning("Reading alert declined by Telegram")
+            except TelegramError as exc:
+                logging.warning("Reading alert deferred: %s", type(exc).__name__)
+                continue
+        with closing(service.permissions()) as db, db:
+            db.executemany("DELETE FROM reading_outbox WHERE id=?", ((row[0],) for row in items))
+
+
 async def deliver(service, bot, now):
     """Only one scheduled dispatcher. Never hold a SQLite transaction over the network."""
     with closing(service.permissions()) as db:
         rows = db.execute("SELECT id, sensor FROM health_pending ORDER BY id").fetchall()
     groups = {}
+    readings = []
     for key, sensor in rows:
+        if sensor in READING_KEYS:
+            readings.append(key)
+            continue
         group = "esp" if sensor in SENSORS["esp"] else sensor
         groups.setdefault(group, []).append(key)
     for group, keys in groups.items():
@@ -127,3 +180,6 @@ async def deliver(service, bot, now):
                         notified = sample_at if 0 <= now - sample_at < 60 else now
                         db.execute("UPDATE health_incidents SET notified_at=? WHERE sensor=?",
                                    (notified, sensor))
+    if readings:
+        queue_readings(service, readings, now)
+    await deliver_readings(service, bot)

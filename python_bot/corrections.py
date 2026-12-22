@@ -207,7 +207,8 @@ class Corrections:
             receipt = db.execute(
                 "SELECT ID, DATE FROM WATER WHERE ID>? AND TYPE=? AND VALUE=? "
                 "AND DATE IS NOT NULL ORDER BY ID LIMIT 1", (last_id, kind, target)).fetchone()
-            if time.time() - started >= WAIT_SECONDS:
+            expired = time.time() - started >= WAIT_SECONDS
+            if expired:
                 status = ("Время ожидания истекло. История не изменена. "
                           "Проверьте /consumption и очередь MQTT. Возможна поздняя доставка.")
             elif not receipt:
@@ -216,6 +217,9 @@ class Corrections:
                 status = self.repair(db, kind, target, last_id, approved, receipt)
             else:
                 status = "Новое показание записано в базу."
+            if receipt and not expired:
+                db.execute("INSERT OR IGNORE INTO private.reading_corrections(kind,receipt_id) "
+                           "VALUES (?,?)", (kind, receipt[0]))
             db.execute("UPDATE private.meter_requests SET outcome=? WHERE kind=?", (status, kind))
             return status
 

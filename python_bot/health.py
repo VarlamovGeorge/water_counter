@@ -11,10 +11,11 @@ from time import monotonic
 from typing import NamedTuple
 
 if __package__:
-    from . import alerts
+    from . import alerts, reading_checks
     from .readings import get_water
 else:
     import alerts
+    import reading_checks
     from readings import get_water
 
 
@@ -107,7 +108,10 @@ class Health:
         self.hot_since = None
         with closing(service.permissions()) as db, db:
             alerts.initialize(db)
+            reading_checks.initialize(db)
             self.settings = dict(db.execute("SELECT key, value FROM health_settings"))
+        for key, value in reading_checks.DEFAULT_LIMITS.items():
+            self.settings.setdefault(key, value)
         self.settings.setdefault("esp_limit", self.cfg.HEALTH_CHECK_DELAY_THRESHOLD)
         self.settings.setdefault("cpu_limit", 75)
         self.settings.setdefault("disk_limit", 10)
@@ -159,9 +163,13 @@ class Health:
         return not reading or (now - reading.date).total_seconds() > self.settings["esp_limit"]
 
     async def check_esp(self, context):
+        now = self.clock()
+        try:
+            reading_checks.check(self, now)
+        except sqlite3.Error:
+            logging.exception("Could not start meter checks")
         if not self.enabled("esp"):
             return
-        now = self.clock()
         stamp = self.stamp(now)
         readings = get_water(self.cfg.DB_PATH, now)
         with closing(self.service.permissions()) as db, db:

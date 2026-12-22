@@ -23,14 +23,14 @@ from telegram.request import HTTPXRequest
 
 if __package__:
     from . import health
-    from .health_menu import HealthMenu
+    from .health_menu import HealthMenu, ReadingMenu
     from .readings import get_water
     from .chart import annual_chart
     from .corrections import Corrections
     from .reminders import Reminders
 else:
     import health
-    from health_menu import HealthMenu
+    from health_menu import HealthMenu, ReadingMenu
     from readings import get_water
     from chart import annual_chart
     from corrections import Corrections
@@ -157,6 +157,7 @@ class WaterBot:
         self.pending_setting = None
         self.health = health.Health(self, lambda: local_now(), MOSCOW) if self.admin else None
         self.health_menu = HealthMenu(self) if self.admin else None
+        self.reading_menu = ReadingMenu(self) if self.admin else None
         self.admin_commands = ADMIN_COMMANDS.copy()
         if self.corrections:
             self.admin_commands.update(METER_COMMANDS)
@@ -238,7 +239,7 @@ class WaterBot:
         if message.reply_to_message:
             if message.reply_to_message.message_id != prompt:
                 return
-        elif panel is not self.health_menu or message.message_id <= prompt:
+        elif panel not in (self.health_menu, self.reading_menu) or message.message_id <= prompt:
             return
         self.pending_setting = None
         if monotonic() >= expiry:
@@ -487,6 +488,9 @@ class WaterBot:
             self.confirm, pattern=r"^sent\|\d{4}-\d{2}\|(?:[01]|undo)$"))
         if self.admin:
             self.health.schedule(app.job_queue)
+            app.add_handler(CallbackQueryHandler(
+                self.reading_menu.select,
+                pattern=r"^readings\|(menu|back|cancel|drop\|(on|off)|(hour|day|idle)\|(on|off|limit))$"))
             app.add_handler(CallbackQueryHandler(
                 self.health_menu.select,
                 pattern=r"^health\|(menu|status|back|cancel|(esp|cpu|disk|boot|restart)\|(on|off|limit))$"))

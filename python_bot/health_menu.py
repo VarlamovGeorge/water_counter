@@ -8,12 +8,10 @@ from telegram.error import TelegramError
 
 if __package__:
     from .health import LABELS
+    from . import reading_checks
 else:
     from health import LABELS
-
-
-def button(text, action):
-    return InlineKeyboardButton(text, callback_data="health|" + action)
+    import reading_checks
 
 
 def interval(seconds):
@@ -33,6 +31,12 @@ async def acknowledge(query):
 
 
 class HealthMenu:
+    labels = LABELS
+    prefix = "health"
+
+    def button(self, text, action):
+        return InlineKeyboardButton(text, callback_data=self.prefix + "|" + action)
+
     def __init__(self, service):
         self.service = service
         self.health = service.health
@@ -51,7 +55,6 @@ class HealthMenu:
         return f"{value} °C" if key == "cpu" else f"{value}%"
 
     def panel(self):
-        h = self.health
         cfg = self.service.cfg
         text = ("🛠 Контроль оборудования\nОповещения получает только администратор.\n\n"
                 f"📡 Счётчики — нет данных дольше {self.limit_text('esp')}\n"
@@ -63,20 +66,22 @@ class HealthMenu:
                 f"Интервал проверки — {interval(cfg.DISK_CHECK_SEC)} Повтор через {interval(cfg.DISK_REPEAT_SEC)}\n\n"
                 "🔄 При загрузке Raspberry Pi — одно сообщение. "
                 f"О перезапусках бота — не чаще раза в {interval(cfg.BOT_RESTART_COOLDOWN_SEC)}")
-        rows = [[button("📊 Текущее состояние", "status")]]
-        for key, title in LABELS.items():
-            state, action = ("🟢", "off") if h.enabled(key) else ("⚪", "on")
-            row = [button(f"{state} {title}", f"{key}|{action}")]
+        return self.controls(text, [[self.button("📊 Текущее состояние", "status")]])
+
+    def controls(self, text, rows):
+        for key, title in self.labels.items():
+            state, action = ("🟢", "off") if self.health.enabled(key) else ("⚪", "on")
+            row = [self.button(f"{state} {title}", f"{key}|{action}")]
             if key in self.limits:
-                row.append(button("✏️ " + self.limit_text(key), key + "|limit"))
+                row.append(self.button("✏️ " + self.limit_text(key), key + "|limit"))
             rows.append(row)
-        rows.append([button("← Администрирование", "back")])
+        rows.append([self.button("← Администрирование", "back")])
         return (text + "\n\nНазвание — включить или выключить. ✏️ — изменить порог.",
                 InlineKeyboardMarkup(rows))
 
     def save(self, key, value):
         low, high, unit, factor = self.limits[key]
-        if not (value.isascii() and value.isdecimal() and len(value) <= 5 and low <= int(value) <= high):
+        if not (value.isascii() and value.isdecimal() and len(value) <= len(str(high)) and low <= int(value) <= high):
             raise ValueError(f"Введите целое число от {low} до {high} ({unit}).")
         self.health.save(key + "_limit", int(value) * factor)
 
@@ -104,17 +109,17 @@ class HealthMenu:
             await query.edit_message_text(text, reply_markup=keyboard, disable_web_page_preview=True)
             return
         if key not in ("menu", "cancel"):
-            if key not in LABELS or len(parts) != 3:
+            if key not in self.labels or len(parts) != 3:
                 await query.answer("Неизвестный параметр.")
                 return
             action = parts[2]
             if action == "limit" and key in self.limits:
                 low, high, unit, _ = self.limits[key]
                 await acknowledge(query)
-                text = (f"{LABELS[key]}\nТекущий порог — {self.limit_text(key)}\n"
+                text = (f"{self.labels[key]}\nТекущий порог — {self.limit_text(key)}\n"
                         f"Введите новое значение от {low} до {high} ({unit}).")
                 await self.service.ask_setting(query.message, self, key, text,
-                                               cancel=button("← Отмена", "cancel"))
+                                               cancel=self.button("← Отмена", "cancel"))
                 return
             if action not in ("on", "off") or self.health.enabled(key) == (action == "on"):
                 await query.answer("Проверьте текущие настройки через /admin.")
@@ -129,3 +134,29 @@ class HealthMenu:
         if key == "cancel":
             text = "Ввод отменён. Порог не изменён.\n\n" + text
         await query.edit_message_text(text, reply_markup=keyboard)
+
+
+class ReadingMenu(HealthMenu):
+    labels = reading_checks.LABELS
+    prefix = "readings"
+
+    def __init__(self, service):
+        self.service = service
+        self.health = service.health
+        self.limits = {"hour": (1, 99999999, "л", 1), "day": (1, 99999999, "л", 1),
+                       "idle": (1, 8760, "часов", 1)}
+
+    def limit_text(self, key):
+        unit = "ч." if key == "idle" else "л"
+        return f"{self.health.settings[key + '_limit']} {unit}"
+
+    def panel(self):
+        text = ("📏 Контроль показаний\nОповещения получают администратор и подписчики с доступом.\n"
+                f"Интервал проверки — {interval(self.service.cfg.ESP_CHECK_SEC)}\n\n"
+                "Любое снижение относительно предыдущего замера.\n"
+                f"Рост от {self.limit_text('hour')} за последние 60 минут.\n"
+                f"Рост от {self.limit_text('day')} за последние 24 часа.\n"
+                f"Без изменений от {self.limit_text('idle')} при свежих данных. Повтор через 24 ч.\n\n"
+                "Бот проверяет каждый счётчик отдельно и учитывает промежуточные замеры. "
+                "Показания остаются без изменений.")
+        return self.controls(text, [])
