@@ -41,7 +41,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             ADMIN_CHAT_ID=1, ACCESS_PATH=self.path.with_name("access.sqlite3"), MQTT_WATER_CODES=None,
             DB_PATH=self.path, ALLOWED_CHAT_IDS=[1, 2, 4], API_KEY="123:fake",
             SEND_UPDATE_DAYS_LIST=[20, 21, 22, 23], SEND_UPDATE_HOUR=0,
-            HEALTH_CHECK_TIME_SEC=21600, HEALTH_CHECK_DELAY_THRESHOLD=7200,
+            HEALTH_CHECK_DELAY_THRESHOLD=7200,
         )
         self.service = WaterBot(self.cfg)
         self.context = SimpleNamespace(bot=AsyncMock())
@@ -247,7 +247,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([name for name, _ in common.args[0]], ["help", "id"])
         self.assertEqual([name for name, _ in owner.args[0]], ["help", "id", "admin"])
         public = {"start", "help", "id", "subscribe", "consumption", "stat", "graph"}
-        admin = {"admin", "users", "allow", "deny"}
+        admin = {"admin", "health", "users", "allow", "deny"}
         for codes in (None, (1, 2)):
             self.cfg.MQTT_WATER_CODES = codes
             service = WaterBot(self.cfg)
@@ -326,7 +326,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
     async def reply_setting(self, text, chat=1, prompt=55):
         update = self.update(chat, text)
         update.effective_message.reply_to_message = SimpleNamespace(message_id=prompt)
-        await self.service.reminders.reply(update, self.context)
+        await self.service.settings_reply(update, self.context)
         return update.effective_message.reply_text
 
     async def test_reminder_panel_live_schedule_and_restart(self):
@@ -337,7 +337,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("00:00 МСК", reply.args[0])
         buttons = reply.kwargs["reply_markup"].inline_keyboard
         self.assertEqual([b.callback_data for row in buttons for b in row],
-                         ["remind|days", "remind|time", "remind|url", "remind|off"])
+                         ["remind|days", "remind|time", "remind|url", "remind|off", "health|menu"])
         app = self.service.application()
         await app.job_queue.start()
         try:
@@ -345,7 +345,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 await self.select_setting(key)
                 sent = await self.reply_setting(value)
                 self.assertIn("сохранены", sent.await_args.args[0])
-            self.assertEqual(len(app.job_queue.jobs()), 2)
+            self.assertEqual(len(app.job_queue.jobs()), 5)
             self.assertEqual(self.service.reminders.job.next_t.strftime("%H:%M %z"), "08:35 +0300")
         finally:
             await app.job_queue.stop()
@@ -362,11 +362,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.send.reset_mock()
         await self.service.remind(self.context)
         self.send.assert_not_awaited()
-        await self.service.check_health(self.context)
-        self.assertEqual(self.recipients(), [1, 2])
+        await self.service.health.check_esp(self.context)
+        await self.service.health.dispatch(self.context)
+        self.assertEqual(self.recipients(), [1])
         await self.select_setting("on")
         await self.service.remind(self.context)
-        self.assertEqual(self.recipients(), [1, 2, 1, 2])
+        self.assertEqual(self.recipients(), [1, 1, 2])
 
     async def test_reminder_settings_reject_invalid_values_and_unauthorized_edits(self):
         before = self.service.reminders.panel()[0]
@@ -385,7 +386,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.service.command(self.update(1, "/admin"), self.context)
         await self.reply_setting("12-14")
         await self.select_setting("days")
-        with patch("python_bot.reminders.monotonic", return_value=1e15):
+        with patch("python_bot.bot.monotonic", return_value=1e15):
             await self.reply_setting("12-14")
         self.assertEqual(self.service.reminders.panel()[0], before)
         self.assertEqual(WaterBot(self.cfg).reminders.panel()[0], before)
@@ -735,8 +736,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.service.remind(self.context)
             self.now.return_value = datetime(2026, 1, 25)
             await self.service.remind(self.context)
-            await self.service.check_health(self.context)
-        self.assertEqual(self.recipients(), [1, 2, 2, 1, 2])
+            await self.service.health.check_esp(self.context)
+            await self.service.health.dispatch(self.context)
+        self.assertEqual(self.recipients(), [1, 2, 2, 1])
+        await self.service.health.dispatch(self.context)
+        self.assertEqual(self.recipients(), [1, 2, 2, 1, 1])
 
     async def test_private_access_and_no_broadcast_on_manual_request(self):
         for chat, text in [(3, "/consumption"), (3, "Week"), (5, "/subscribe"), (4, "Month")]:
@@ -800,10 +804,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(level="WARNING"):
             await self.service.remind(self.context)
         self.send.assert_not_awaited()
-        await self.service.check_health(self.context)
-        self.assertEqual(self.recipients(), [1, 2])
+        await self.service.health.check_esp(self.context)
+        await self.service.health.dispatch(self.context)
+        self.assertEqual(self.recipients(), [1])
         app = self.service.application()
-        self.assertEqual(len(app.job_queue.jobs()), 2)
+        self.assertEqual(len(app.job_queue.jobs()), 5)
         await app.job_queue.start()
         try:
             self.assertTrue(app.job_queue.scheduler.running)

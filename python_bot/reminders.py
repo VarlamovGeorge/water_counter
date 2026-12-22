@@ -6,10 +6,9 @@ from datetime import date, time, timedelta
 import logging
 import re
 import sqlite3
-from time import monotonic
 from urllib.parse import urlsplit
 
-from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 
 DEFAULT_URL = "https://mos.ru/services/pokazaniya-vodi-i-tepla/new/"
@@ -68,7 +67,6 @@ def check_url(text):
 class Reminders:
     def __init__(self, service, timezone):
         self.service = service
-        self.pending = None
         self.job = None
         saved = {}
         if service.cfg.ACCESS_PATH.is_file():
@@ -180,11 +178,8 @@ class Reminders:
             toggle = (("Выключить напоминания", "off") if self.enabled
                       else ("Включить напоминания", "on"))
             buttons.append([InlineKeyboardButton(toggle[0], callback_data="remind|" + toggle[1])])
+        buttons.append([InlineKeyboardButton("🛠 Контроль оборудования", callback_data="health|menu")])
         return text, InlineKeyboardMarkup(buttons)
-
-    async def show(self, message, prefix=""):
-        text, keyboard = self.panel()
-        await message.reply_text(prefix + text, reply_markup=keyboard, disable_web_page_preview=True)
 
     def save(self, key, value):
         if key == "days":
@@ -216,14 +211,11 @@ class Reminders:
         if not owner or query.from_user.id != owner or update.effective_chat.id != owner:
             await query.answer("Доступ закрыт.")
             return
-        self.pending = None
+        self.service.pending_setting = None
         key = query.data.split("|")[1]
         if key in PROMPTS:
             await query.answer()
-            prompt = await query.message.reply_text(
-                PROMPTS[key] + "\nОтветьте на это сообщение в течение 5 минут. Отмена — /admin.",
-                reply_markup=ForceReply())
-            self.pending = (prompt.message_id, key, monotonic() + 300)
+            await self.service.ask_setting(query.message, self, key, PROMPTS[key])
             return
         if key not in ("on", "off") or self.enabled == (key == "on"):
             await query.answer("Проверьте текущие настройки через /admin.")
@@ -236,25 +228,3 @@ class Reminders:
         await query.answer("Настройки сохранены.")
         text, keyboard = self.panel()
         await query.edit_message_text(text, reply_markup=keyboard, disable_web_page_preview=True)
-
-    async def reply(self, update, context):
-        message = update.effective_message
-        owner = self.service.admin
-        if (not self.pending or not owner or update.effective_chat.id != owner
-                or update.effective_user.id != owner or not message.reply_to_message):
-            return
-        prompt, key, expiry = self.pending
-        if message.reply_to_message.message_id != prompt:
-            return
-        self.pending = None
-        if monotonic() >= expiry:
-            await message.reply_text("Время ввода истекло. Откройте /admin ещё раз.")
-            return
-        try:
-            self.save(key, message.text.strip())
-        except ValueError as exc:
-            await self.show(message, f"{exc}\nНастройки не изменены.\n\n")
-        except sqlite3.Error:
-            await message.reply_text("Не удалось сохранить настройки. Повторите через /admin.")
-        else:
-            await self.show(message, "Настройки сохранены.\n\n")

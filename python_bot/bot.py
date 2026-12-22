@@ -10,20 +10,27 @@ import re
 import runpy
 import sqlite3
 import sys
+from time import monotonic
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import httpx
 from telegram import (BotCommandScopeAllPrivateChats, BotCommandScopeChat,
-                      InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup)
-from telegram.error import TelegramError
+                      ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup)
+from telegram.error import NetworkError, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
+from telegram.request import HTTPXRequest
 
 if __package__:
+    from . import health
+    from .health_menu import HealthMenu
     from .readings import get_water
     from .chart import annual_chart
     from .corrections import Corrections
     from .reminders import Reminders
 else:
+    import health
+    from health_menu import HealthMenu
     from readings import get_water
     from chart import annual_chart
     from corrections import Corrections
@@ -50,6 +57,7 @@ COMMANDS = {
 }
 ADMIN_COMMANDS = {
     "admin": "Управление доступом и уведомлениями",
+    "health": "Состояние счётчиков, Raspberry Pi и бота",
     "users": "Белый список и подписки",
     "allow": "Разрешить доступ",
     "deny": "Закрыть доступ",
@@ -57,6 +65,23 @@ ADMIN_COMMANDS = {
 METER_COMMANDS = {"setcold": "Изменить показание холодной воды",
                   "sethot": "Изменить показание горячей воды"}
 ARGUMENTS = {"allow": " ID", "deny": " ID", "setcold": " ЛИТРЫ", "sethot": " ЛИТРЫ"}
+
+
+class TelegramRequest(HTTPXRequest):
+    """Keep the proxy connection warm and retry only a failed connection setup."""
+
+    def __init__(self):
+        super().__init__(httpx_kwargs={"limits": httpx.Limits(keepalive_expiry=120)})
+
+    async def do_request(self, *args, **kwargs):
+        try:
+            return await super().do_request(*args, **kwargs)
+        except NetworkError as exc:
+            # A read or write timeout may mean Telegram already received the message.
+            if not isinstance(exc.__cause__, (httpx.ConnectTimeout, httpx.ConnectError)):
+                raise
+            logging.info("Telegram connection failed (%s), retrying once", type(exc.__cause__).__name__)
+        return await super().do_request(*args, **kwargs)
 
 
 def describe(commands):
@@ -84,12 +109,12 @@ def load_settings():
     if not path.is_file():
         raise SystemExit(f"Нет файла настроек {path}. См. docs/deployment.md")
     values = runpy.run_path(str(path))
-    keys = ("API_KEY", "DB_PATH", "ALLOWED_CHAT_IDS", "HEALTH_CHECK_TIME_SEC",
+    keys = ("API_KEY", "DB_PATH", "ALLOWED_CHAT_IDS",
             "HEALTH_CHECK_DELAY_THRESHOLD", "SEND_UPDATE_HOUR", "SEND_UPDATE_DAYS_LIST")
     missing = [key for key in keys if key not in values]
     if missing:
         raise SystemExit("Отсутствуют настройки: " + ", ".join(missing))
-    cfg = SimpleNamespace(**{key: values[key] for key in keys})
+    cfg = SimpleNamespace(**{key: values[key] for key in (*keys, *health.DEFAULTS) if key in values})
     cfg.ADMIN_CHAT_ID = values.get("ADMIN_CHAT_ID")
     cfg.MQTT_WATER_CODES = values.get("MQTT_WATER_CODES")
     if cfg.MQTT_WATER_CODES is not None and not (
@@ -110,9 +135,8 @@ def load_settings():
         raise SystemExit("Укажите в SEND_UPDATE_DAYS_LIST числа от 1 до 31.")
     if type(cfg.SEND_UPDATE_HOUR) is not int or not 0 <= cfg.SEND_UPDATE_HOUR <= 23:
         raise SystemExit("Укажите в SEND_UPDATE_HOUR час от 0 до 23.")
-    for key in ("HEALTH_CHECK_TIME_SEC", "HEALTH_CHECK_DELAY_THRESHOLD"):
-        if type(values[key]) is not int or values[key] <= 0:
-            raise SystemExit(f"{key} должен быть положительным целым числом секунд.")
+    if type(cfg.HEALTH_CHECK_DELAY_THRESHOLD) is not int or cfg.HEALTH_CHECK_DELAY_THRESHOLD <= 0:
+        raise SystemExit("HEALTH_CHECK_DELAY_THRESHOLD должен быть положительным целым числом секунд.")
     if not Path(cfg.DB_PATH).is_absolute() or not Path(cfg.DB_PATH).is_file():
         raise SystemExit("Укажите абсолютный путь к существующей базе в DB_PATH.")
     return cfg
@@ -120,6 +144,7 @@ def load_settings():
 
 class WaterBot:
     def __init__(self, cfg):
+        health.configure(cfg)
         self.cfg = cfg
         self.admin = cfg.ADMIN_CHAT_ID
         if self.admin or cfg.ACCESS_PATH.is_file():
@@ -129,6 +154,9 @@ class WaterBot:
                 access.execute("CREATE TABLE IF NOT EXISTS admin_menus (chat_id INTEGER PRIMARY KEY)")
         self.corrections = Corrections(self) if self.admin and cfg.MQTT_WATER_CODES else None
         self.reminders = Reminders(self, MOSCOW)
+        self.pending_setting = None
+        self.health = health.Health(self, lambda: local_now(), MOSCOW) if self.admin else None
+        self.health_menu = HealthMenu(self) if self.admin else None
         self.admin_commands = ADMIN_COMMANDS.copy()
         if self.corrections:
             self.admin_commands.update(METER_COMMANDS)
@@ -187,9 +215,55 @@ class WaterBot:
             except TelegramError as exc:
                 logging.warning("Admin menu setup failed: %s", type(exc).__name__)
 
-    async def manage(self, message, cmd):
+    def admin_panel(self):
+        text, keyboard = self.reminders.panel()
+        return describe(self.admin_commands) + "\n\n" + text, keyboard
+
+    async def ask_setting(self, message, panel, key, text, cancel=None):
+        if cancel:
+            markup = InlineKeyboardMarkup([[cancel]])
+            text += "\nПришлите число в течение 5 минут. Для выхода нажмите «Отмена» или /admin."
+        else:
+            markup = ForceReply()
+            text += "\nОтветьте на это сообщение в течение 5 минут. Отмена — /admin."
+        prompt = await message.reply_text(text, reply_markup=markup)
+        self.pending_setting = (prompt.message_id, panel, key, monotonic() + 300)
+
+    async def settings_reply(self, update, context):
+        message = update.effective_message
+        if (not self.pending_setting or not self.admin or update.effective_chat.id != self.admin
+                or update.effective_user.id != self.admin):
+            return
+        prompt, panel, key, expiry = self.pending_setting
+        if message.reply_to_message:
+            if message.reply_to_message.message_id != prompt:
+                return
+        elif panel is not self.health_menu or message.message_id <= prompt:
+            return
+        self.pending_setting = None
+        if monotonic() >= expiry:
+            await message.reply_text("Время ввода истекло. Откройте /admin ещё раз.")
+            return
+        try:
+            panel.save(key, message.text.strip())
+            result = "Настройки сохранены."
+        except ValueError as exc:
+            result = f"{exc}\nНастройки не изменены."
+        except sqlite3.Error:
+            await message.reply_text("Не удалось сохранить настройки. Повторите через /admin.")
+            return
+        text, keyboard = panel.panel()
+        await message.reply_text(result + "\n\n" + text, reply_markup=keyboard, disable_web_page_preview=True)
+
+    async def manage(self, message, cmd, cancelled=False):
         if cmd == "/admin":
-            await self.reminders.show(message, describe(self.admin_commands) + "\n\n")
+            text, keyboard = self.admin_panel()
+            if cancelled:
+                text = "Ввод отменён. Настройки не изменены.\n\n" + text
+            await message.reply_text(text, reply_markup=keyboard, disable_web_page_preview=True)
+            return
+        if cmd == "/health":
+            await message.reply_text(self.health.status())
             return
         if cmd in ("/setcold", "/sethot"):
             if self.corrections:
@@ -242,8 +316,9 @@ class WaterBot:
         text = message.text.strip().lower()
         cmd = text.split()[0].split("@")[0] if text.startswith("/") else text
         is_admin = bool(self.admin and chat == self.admin and update.effective_user.id == self.admin)
+        cancelled = self.pending_setting is not None
         if is_admin:
-            self.reminders.pending = None
+            self.pending_setting = None
         if cmd == "/id":
             await message.reply_text(f"ID чата: {chat}",
                                      reply_markup=MENU if chat in self.allowed() else None)
@@ -252,7 +327,7 @@ class WaterBot:
             if not is_admin:
                 await message.reply_text(DENIED)
                 return
-            await self.manage(message, cmd)
+            await self.manage(message, cmd, cancelled=cancelled)
             return
         if chat not in self.allowed():
             await message.reply_text(DENIED)
@@ -313,18 +388,6 @@ class WaterBot:
                 logging.warning("Notification failed: %s", type(exc).__name__)
             except sqlite3.Error:
                 logging.exception("Could not save reminder delivery date")
-
-    async def check_health(self, context):
-        now = local_now()
-        readings = get_water(self.cfg.DB_PATH, now)
-        warnings = []
-        for name, reading in zip(NAMES, readings):
-            if reading is None:
-                warnings.append(f"{name} — нет показаний")
-            elif (now - reading.date).total_seconds() > self.cfg.HEALTH_CHECK_DELAY_THRESHOLD:
-                warnings.append(f"{name} — нет обновлений с {reading.date:%d.%m.%Y %H:%M:%S}")
-        if warnings:
-            await self.broadcast(context.bot, "\n".join(warnings))
 
     async def remind(self, context):
         now = local_now()
@@ -407,8 +470,14 @@ class WaterBot:
     async def confirm_meter(self, update, context):
         await self.corrections.confirm(update, context, local_now())
 
+    async def on_start(self, application):
+        await self.setup_menu(application)
+        if self.health:
+            self.health.startup()
+
     def application(self):
-        app = Application.builder().token(self.cfg.API_KEY).post_init(self.setup_menu).build()
+        app = (Application.builder().token(self.cfg.API_KEY).request(TelegramRequest())
+               .post_init(self.on_start).build())
         commands = [*COMMANDS, *ADMIN_COMMANDS, *METER_COMMANDS]
         private = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
         app.add_handler(CommandHandler(commands, self.command, filters=private))
@@ -417,15 +486,18 @@ class WaterBot:
         app.add_handler(CallbackQueryHandler(
             self.confirm, pattern=r"^sent\|\d{4}-\d{2}\|(?:[01]|undo)$"))
         if self.admin:
+            self.health.schedule(app.job_queue)
+            app.add_handler(CallbackQueryHandler(
+                self.health_menu.select,
+                pattern=r"^health\|(menu|status|back|cancel|(esp|cpu|disk|boot|restart)\|(on|off|limit))$"))
             app.add_handler(CallbackQueryHandler(
                 self.reminders.select, pattern=r"^remind\|(days|time|url|on|off)$"))
-            app.add_handler(MessageHandler(private & filters.REPLY & filters.TEXT & ~filters.COMMAND,
-                                           self.reminders.reply))
+            app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND,
+                                           self.settings_reply))
         if self.corrections:
             app.add_handler(CallbackQueryHandler(
                 self.confirm_meter, pattern=r"^meter\|[12]\|[0-9a-f]{20}\|[01]$"))
             app.job_queue.run_repeating(self.corrections.check, interval=60, first=10)
-        app.job_queue.run_repeating(self.check_health, interval=self.cfg.HEALTH_CHECK_TIME_SEC)
         self.reminders.job = app.job_queue.run_daily(
             self.remind, time=self.reminders.when,
             job_kwargs={"misfire_grace_time": REMINDER_GRACE_SECONDS})
