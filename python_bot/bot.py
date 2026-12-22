@@ -217,8 +217,8 @@ class WaterBot:
             with closing(self.permissions()) as db, db:
                 db.execute("INSERT OR IGNORE INTO admin_menus VALUES (?)", (self.admin,))
             try:
-                await bot.set_my_commands(commands + [("admin", ADMIN_COMMANDS["admin"])],
-                                          scope=BotCommandScopeChat(self.admin))
+                owner_commands = [(name, ADMIN_COMMANDS[name]) for name in ("admin", "health")]
+                await bot.set_my_commands(commands + owner_commands, scope=BotCommandScopeChat(self.admin))
             except TelegramError as exc:
                 logging.warning("Admin menu setup failed: %s", type(exc).__name__)
 
@@ -499,7 +499,7 @@ class WaterBot:
                 pattern=r"^away\|(menu|back|cancel|(3|7|14|manual|date|status|stop)\|(0|[0-9a-f]{12}))$"))
             app.add_handler(CallbackQueryHandler(
                 self.reading_menu.select,
-                pattern=r"^readings\|(menu|back|cancel|drop\|(on|off)|(hour|day|idle)\|(on|off|limit))$"))
+                pattern=r"^readings\|(menu|back|cancel|drop\|(on|off)|((hour|day)[12]?|idle)\|(on|off|limit))$"))
             app.add_handler(CallbackQueryHandler(
                 self.health_menu.select,
                 pattern=r"^health\|(menu|status|back|cancel|(esp|cpu|disk|boot|restart)\|(on|off|limit))$"))

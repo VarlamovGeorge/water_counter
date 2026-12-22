@@ -134,29 +134,30 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         await self.check_readings()
         self.assertEqual(self.send.await_count, 2)
 
-    async def test_hour_includes_multiple_samples_and_rearms_after_normal_use(self):
+    async def test_two_hours_includes_63_minutes_and_rearms_after_normal_use(self):
         self.add_reading(1, 200)
         self.add_reading(2, 600)
         await self.check_readings()
-        self.now += timedelta(minutes=30)
+        self.now += timedelta(minutes=31)
         self.add_reading(1, 300)
         self.add_reading(2, 700)
         await self.check_readings()
         self.send.assert_not_awaited()
         self.service = WaterBot(self.cfg)
-        self.now += timedelta(minutes=30)
+        self.now += timedelta(minutes=32)
         self.add_reading(1, 400)
         self.add_reading(2, 799)
         await self.check_readings()
         self.assertEqual(self.recipients(), [11, 22])
-        self.assertIn("Рост за час · Холодная вода", self.last())
+        self.assertIn("Рост за 2 часа · Холодная вода", self.last())
         self.assertIn("200 → 400", self.last())
         self.assertNotIn("Горячая", self.last())
         self.now += timedelta(minutes=30)
         self.add_reading(1, 520)
+        self.add_reading(2, 799)
         await self.check_readings()
         self.assertEqual(self.recipients(), [11, 22])
-        self.now += timedelta(minutes=40)
+        self.now += timedelta(minutes=100)
         self.add_reading(1, 530)
         await self.check_readings()
         self.now += timedelta(minutes=20)
@@ -178,7 +179,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Рост за сутки · Холодная вода", self.last())
         self.assertIn("+2000 л", self.last())
         self.assertNotIn("Горячая", self.last())
-        self.assertNotIn("Рост за час", self.last())
+        self.assertNotIn("Рост за 2 часа", self.last())
 
     async def test_two_limits_one_message_no_spill_to_other_chats_and_partial_retry(self):
         self.cfg.ALLOWED_CHAT_IDS.extend([33, 44, 55])
@@ -195,7 +196,7 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(level="WARNING"):
             await self.check_readings()
         self.assertEqual(self.recipients(), [11, 22, 33])
-        self.assertIn("Рост за час", self.last())
+        self.assertIn("Рост за 2 часа", self.last())
         self.assertIn("Рост за сутки", self.last())
         self.service = WaterBot(self.cfg)
         self.send.side_effect = None
@@ -222,8 +223,8 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         await self.check_readings()
         self.assertEqual(self.recipients(), [11, 22, 11])
 
-    async def test_day_toggle_does_not_disable_hour_or_technical_alerts(self):
-        self.service.health.save("day", 0)
+    async def test_day_toggle_does_not_disable_two_hours_or_technical_alerts(self):
+        self.service.health.save("day1", 0)
         self.add_reading(1, 10)
         await self.check_readings()
         self.assertEqual(self.recipients(), [11])
@@ -231,21 +232,21 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         self.add_reading(1, 3000)
         await self.check_readings()
         self.assertEqual(self.recipients(), [11, 11, 22])
-        self.assertIn("Рост за час", self.last())
+        self.assertIn("Рост за 2 часа", self.last())
         self.assertNotIn("Рост за сутки", self.last())
 
-    async def test_reading_checks_interpolation_gap_and_exact_hour(self):
+    async def test_reading_checks_interpolation_gap_and_exact_two_hours(self):
         self.service.health.save("esp", 0)
         self.add_reading(1, 20)
         await self.check_readings()
         with closing(self.service.connect()) as db, db:
             db.execute("INSERT INTO WATER(ID,DATE,TYPE,VALUE) VALUES(-1,?,1,10000)",
                        ((self.now + timedelta(minutes=10)).isoformat(timespec="milliseconds")+"Z",))
-        self.now += timedelta(seconds=3601)
+        self.now += timedelta(seconds=7201)
         self.add_reading(1, 700)
         await self.check_readings()
         self.send.assert_not_awaited()
-        self.now += timedelta(hours=1)
+        self.now += timedelta(hours=2)
         self.add_reading(1, 1200)
         self.send.side_effect = TelegramError("offline")
         with self.assertLogs(level="WARNING"):
@@ -255,6 +256,69 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         await self.check_readings()
         self.assertIn("700 → 1200", self.last())
         self.assertEqual(self.recipients(), [11, 22, 11, 22])
+
+    async def test_legacy_growth_settings_inherit_independently_across_restarts(self):
+        with closing(self.service.permissions()) as db, db:
+            db.executemany("INSERT INTO health_settings(key,value) VALUES (?,?)",
+                           [("hour", 0), ("hour_limit", 310), ("day", 1), ("day_limit", 850)])
+        self.service = WaterBot(self.cfg)
+        health = self.service.health
+        for kind in (1, 2):
+            self.assertFalse(health.enabled(f"hour{kind}"))
+            self.assertTrue(health.enabled(f"day{kind}"))
+            self.assertEqual(health.settings[f"hour{kind}_limit"], 310)
+            self.assertEqual(health.settings[f"day{kind}_limit"], 850)
+        health.save("hour1", 1)
+        health.save("hour1_limit", 200)
+        health.save("day2", 0)
+        health.save("day2_limit", 900)
+        health = WaterBot(self.cfg).health
+        self.assertEqual([health.enabled(k) for k in ("hour1", "hour2", "day1", "day2")],
+                         [True, False, True, False])
+        self.assertEqual([health.settings[k + "_limit"] for k in ("hour1", "hour2", "day1", "day2")],
+                         [200, 310, 850, 900])
+
+    async def test_each_meter_uses_its_own_growth_thresholds(self):
+        for key, limit in (("hour1", 200), ("hour2", 300), ("day1", 900), ("day2", 700)):
+            self.service.health.save(key + "_limit", limit)
+        for kind in (1, 2):
+            self.add_reading(kind, 100)
+        await self.check_readings()
+        for value in (300, 450, 600, 800):
+            self.now += timedelta(hours=3)
+            for kind in (1, 2):
+                self.add_reading(kind, value)
+        await self.check_readings()
+        self.assertIn("Рост за сутки · Горячая вода", self.last())
+        self.assertNotIn("Холодная", self.last())
+        self.now += timedelta(minutes=63)
+        for kind in (1, 2):
+            self.add_reading(kind, 1000)
+        await self.check_readings()
+        self.assertIn("Рост за 2 часа · Холодная вода", self.last())
+        self.assertIn("Рост за сутки · Холодная вода", self.last())
+        self.assertNotIn("Горячая", self.last())
+        self.assertEqual(self.recipients(), [11, 22] * 2)
+
+    async def test_disabling_growth_cancels_only_selected_retries(self):
+        for kind in (1, 2):
+            self.add_reading(kind, 100)
+        await self.check_readings()
+        self.now += timedelta(minutes=32)
+        for kind in (1, 2):
+            self.add_reading(kind, 2100)
+        self.send.side_effect = TelegramError("offline")
+        with self.assertLogs(level="WARNING"):
+            await self.check_readings()
+        self.send.side_effect = None
+        self.service.health.save("hour1", 0)
+        self.service.health.save("day2", 0)
+        self.service = WaterBot(self.cfg)
+        await self.check_readings()
+        self.assertIn("Рост за 2 часа · Горячая вода", self.last())
+        self.assertIn("Рост за сутки · Холодная вода", self.last())
+        self.assertNotIn("Рост за 2 часа · Холодная вода", self.last())
+        self.assertNotIn("Рост за сутки · Горячая вода", self.last())
 
     async def test_idle_only_for_fresh_unbroken_series_then_recovery(self):
         self.service.health.save("esp", 0)
@@ -323,18 +387,34 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
 
         (await select("drop|off", 22)).edit_message_text.assert_not_awaited()
         self.assertTrue(self.service.health.enabled("drop"))
+        for old in ("hour|limit", "day|off"):
+            stale = await select(old)
+            self.assertIn("/admin", stale.answer.await_args.args[0])
+            self.assertIsNone(self.service.pending_setting)
+        text, menu = self.service.reading_menu.panel()
+        self.assertIn("Рост за 2 часа", text)
+        controls = [button.callback_data for row in menu.inline_keyboard for button in row]
+        for key in ("hour1", "hour2", "day1", "day2"):
+            self.assertIn(f"readings|{key}|off", controls)
+            self.assertIn(f"readings|{key}|limit", controls)
+        await select("day2|off")
+        self.assertTrue(self.service.health.enabled("day1"))
+        self.assertFalse(self.service.health.enabled("day2"))
+        await select("day2|on")
         await select("drop|off")
-        await select("hour|limit")
+        await select("hour2|limit")
         await self.reply("120")
-        await select("day|limit")
+        await select("day1|limit")
         await self.reply("3100")
         await select("idle|limit")
         await select("cancel")
         await self.reply("1")
         self.service = WaterBot(self.cfg)
         self.assertEqual(self.service.health.settings["idle_limit"], 72)
-        self.assertEqual(self.service.health.settings["hour_limit"], 120)
-        self.assertEqual(self.service.health.settings["day_limit"], 3100)
+        self.assertEqual(self.service.health.settings["hour2_limit"], 120)
+        self.assertEqual(self.service.health.settings["hour1_limit"], 200)
+        self.assertEqual(self.service.health.settings["day1_limit"], 3100)
+        self.assertEqual(self.service.health.settings["day2_limit"], 2000)
         self.assertFalse(self.service.health.enabled("drop"))
         self.assertEqual(self.service.health.settings["esp_limit"], 7200)
         self.add_reading(1, 150)

@@ -110,8 +110,7 @@ class Health:
             alerts.initialize(db)
             reading_checks.initialize(db)
             self.settings = dict(db.execute("SELECT key, value FROM health_settings"))
-        for key, value in reading_checks.DEFAULT_LIMITS.items():
-            self.settings.setdefault(key, value)
+        reading_checks.apply_defaults(self.settings)
         self.settings.setdefault("esp_limit", self.cfg.HEALTH_CHECK_DELAY_THRESHOLD)
         self.settings.setdefault("cpu_limit", 75)
         self.settings.setdefault("disk_limit", 10)

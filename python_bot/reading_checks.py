@@ -14,9 +14,21 @@ else:
 
 
 NAMES = {1: "Холодная вода", 2: "Горячая вода"}
-LABELS = {"drop": "Снижение", "hour": "Рост за час", "day": "Рост за сутки", "idle": "Без изменений"}
-DEFAULT_LIMITS = {"hour_limit": 200, "day_limit": 2000, "idle_limit": 72}
-WINDOWS = {"hour": timedelta(hours=1), "day": timedelta(days=1)}
+# Keep existing queue keys (hour1, hour2, day1, day2). The suffix is the meter ID.
+WINDOWS = {"hour": timedelta(hours=2), "day": timedelta(days=1)}
+GROWTH_LABELS = {"hour": "Рост за 2 часа", "day": "Рост за сутки"}
+DEFAULT_LITRES = {"hour": 200, "day": 2000}
+
+
+def apply_defaults(settings):
+    # Older installs have a single switch and threshold per period. Inherit
+    # each field independently until the owner overrides it for this meter.
+    for period, litres in DEFAULT_LITRES.items():
+        for kind in NAMES:
+            sensor = f"{period}{kind}"
+            settings.setdefault(sensor, settings.get(period, 1))
+            settings.setdefault(sensor + "_limit", settings.get(period + "_limit", litres))
+    settings.setdefault("idle_limit", 72)
 
 
 def initialize(db):
@@ -95,8 +107,11 @@ def inspect_meter(db, health, kind, now):
         "WHERE w.TYPE=? AND w.ID>0 AND w.VALUE IS NOT NULL AND (w.DATE,w.ID)>=(?,?) "
         "AND w.DATE BETWEEN ? AND ? ORDER BY w.DATE, w.ID",
         (kind, first_date, first_id, lower, cutoff))
-    windows = {key: RollingIncrease(period, health.settings[key + "_limit"])
-               for key, period in WINDOWS.items() if health.enabled(key)}
+    windows = {}
+    for key, period in WINDOWS.items():
+        sensor = f"{key}{kind}"
+        if health.enabled(sensor):
+            windows[key] = RollingIncrease(period, health.settings[sensor + "_limit"])
     before = None
     name = NAMES[kind]
     idle_key = f"idle{kind}"
@@ -110,7 +125,7 @@ def inspect_meter(db, health, kind, now):
         for key, window in windows.items():
             start = window.add(current, value, correction)
             if start and before is not None:
-                changes[key] = describe(LABELS[key], name, start[0], current, start[1], value)
+                changes[key] = describe(GROWTH_LABELS[key], name, start[0], current, start[1], value)
         if before is None:
             if row_id == last_id and date == measured_at:
                 before = row

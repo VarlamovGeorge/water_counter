@@ -7,8 +7,9 @@ from typing import NamedTuple, Optional
 from telegram.error import Forbidden, TelegramError
 
 
-READING_SENSORS = {key: (key + "1", key + "2") for key in ("drop", "hour", "day", "idle")}
-READING_KEYS = {sensor for pair in READING_SENSORS.values() for sensor in pair}
+READING_SENSORS = {"drop": ("drop1", "drop2"), "idle": ("idle1", "idle2"),
+                   **{key: (key,) for key in ("hour1", "hour2", "day1", "day2")}}
+READING_KEYS = {sensor for group in READING_SENSORS.values() for sensor in group}
 SENSORS = {"esp": ("cold", "hot"), "cpu": ("cpu",), "disk": ("disk",),
            "boot": ("boot",), "restart": ("restart",), **READING_SENSORS}
 

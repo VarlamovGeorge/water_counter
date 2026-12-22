@@ -137,28 +137,45 @@ class HealthMenu:
 
 
 class ReadingMenu(HealthMenu):
-    labels = reading_checks.LABELS
+    labels = {"drop": "Снижение", "hour1": "Холодная · 2 ч", "hour2": "Горячая · 2 ч",
+              "day1": "Холодная · сутки", "day2": "Горячая · сутки", "idle": "Без изменений"}
     prefix = "readings"
 
     def __init__(self, service):
         self.service = service
         self.health = service.health
-        self.limits = {"hour": (1, 99999999, "л", 1), "day": (1, 99999999, "л", 1),
-                       "idle": (1, 8760, "часов", 1)}
+        self.limits = {f"{period}{kind}": (1, 99999999, "л", 1)
+                       for period in reading_checks.WINDOWS for kind in reading_checks.NAMES}
+        self.limits["idle"] = (1, 8760, "часов", 1)
 
     def limit_text(self, key):
         unit = "ч." if key == "idle" else "л"
         return f"{self.health.settings[key + '_limit']} {unit}"
 
+    async def select(self, update, context):
+        query = update.callback_query
+        if query.data.split("|")[1] in reading_checks.WINDOWS:
+            await query.answer("Пороги разделены по счётчикам. Откройте /admin заново.")
+            return
+        await super().select(update, context)
+
+    def growth_text(self, period):
+        def threshold(kind):
+            key = f"{period}{kind}"
+            return self.limit_text(key) if self.health.enabled(key) else "выкл."
+
+        return (f"{reading_checks.GROWTH_LABELS[period]}\n"
+                f"🔵 Холодная — {threshold(1)}   🔴 Горячая — {threshold(2)}")
+
     def panel(self):
         text = ("📏 Контроль показаний\nОповещения получают администратор и подписчики с доступом.\n"
                 f"Интервал проверки — {interval(self.service.cfg.ESP_CHECK_SEC)}\n\n"
+                f"{self.growth_text('hour')}\n\n"
+                f"{self.growth_text('day')}\n\n"
                 "Любое снижение относительно предыдущего замера.\n"
-                f"Рост от {self.limit_text('hour')} за последние 60 минут.\n"
-                f"Рост от {self.limit_text('day')} за последние 24 часа.\n"
                 f"Без изменений от {self.limit_text('idle')} при свежих данных. Повтор через 24 ч.\n\n"
-                "Бот проверяет каждый счётчик отдельно и учитывает промежуточные замеры. "
-                "Показания остаются без изменений.")
+                "Бот сравнивает показания каждого счётчика за последние 2 и 24 часа. "
+                "Предупреждение приходит при достижении порога.")
         if self.service.away.enabled():
             text += "\n\n🏝 Проверка «Без изменений» приостановлена до возвращения домой."
         return self.controls(text, [])

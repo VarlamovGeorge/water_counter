@@ -245,7 +245,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(common.kwargs["scope"], BotCommandScopeAllPrivateChats())
         self.assertEqual(owner.kwargs["scope"], BotCommandScopeChat(1))
         self.assertEqual([name for name, _ in common.args[0]], ["help", "id"])
-        self.assertEqual([name for name, _ in owner.args[0]], ["help", "id", "admin"])
+        self.assertEqual([name for name, _ in owner.args[0]], ["help", "id", "admin", "health"])
         public = {"start", "help", "id", "subscribe", "consumption", "stat", "graph"}
         admin = {"admin", "health", "users", "allow", "deny"}
         for codes in (None, (1, 2)):
