@@ -17,5 +17,12 @@ CREATE TABLE IF NOT EXISTS SUBSCRIBERS (
 -- Only the most recently confirmed month is needed for each chat.
 CREATE TABLE IF NOT EXISTS REMINDER_CONFIRMATIONS (
     CHAT_ID INTEGER PRIMARY KEY,
-    PERIOD TEXT NOT NULL
+    PERIOD TEXT NOT NULL,
+    MESSAGE_ID INTEGER  -- NULL for confirmations made before message tracking
+);
+
+-- Date of the last successful reminder in Moscow time (YYYY-MM-DD).
+CREATE TABLE IF NOT EXISTS REMINDER_DELIVERIES (
+    CHAT_ID INTEGER PRIMARY KEY,
+    SENT_ON TEXT NOT NULL
 );
