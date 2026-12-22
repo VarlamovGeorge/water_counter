@@ -180,6 +180,7 @@ class Reminders:
             buttons.append([InlineKeyboardButton(toggle[0], callback_data="remind|" + toggle[1])])
         buttons.append([InlineKeyboardButton("🛠 Контроль оборудования", callback_data="health|menu")])
         buttons.append([InlineKeyboardButton("📏 Контроль показаний", callback_data="readings|menu")])
+        buttons.append([InlineKeyboardButton("🏝 Никого нет дома", callback_data="away|menu")])
         return text, InlineKeyboardMarkup(buttons)
 
     def save(self, key, value):

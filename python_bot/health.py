@@ -243,11 +243,17 @@ class Health:
                             f"Всего — {number(usage.total / GB)} ГБ", self.cfg.DISK_REPEAT_SEC, max(1, level))
 
     async def dispatch(self, context):
+        try:
+            await self.service.away.tick(context.bot)
+        except (sqlite3.Error, ValueError, TypeError):
+            logging.exception("Could not check away mode")
         await alerts.deliver(self.service, context.bot, self.stamp(self.clock()))
 
     def status(self):
         now = self.clock()
         lines = ["🛠 Состояние системы"]
+        if self.service.away.enabled():
+            lines.append("🏝 Включён режим «Никого нет дома»")
         try:
             readings = get_water(self.cfg.DB_PATH, now)
         except (sqlite3.Error, ValueError, OSError):

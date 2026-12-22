@@ -132,7 +132,12 @@ def inspect_meter(db, health, kind, now):
         # A restore or removal of the cursor row invalidates the comparison.
         baseline(db, kind, cutoff)
         return
-    if before[0] != last_id:
+    # Do not count time away, including samples replayed after a restart.
+    away = db.execute("SELECT ended FROM away_state").fetchone()
+    paused = away is not None and away[0] is None
+    if away and not paused:
+        unchanged = max(unchanged, away[0])
+    if before[0] != last_id or unchanged != cursor[2]:
         db.execute("UPDATE reading_progress SET last_id=?, measured_at=?, unchanged_since=? WHERE kind=?",
                    (before[0], before[1], unchanged, kind))
     # Coalesce a backlog to the latest example of each type per meter.
@@ -141,7 +146,7 @@ def inspect_meter(db, health, kind, now):
     latest = parse_date(before[1])
     start = parse_date(unchanged)
     elapsed = (latest - start).total_seconds()
-    if (health.enabled("idle") and (now - latest).total_seconds() <= gap_limit
+    if (not paused and health.enabled("idle") and (now - latest).total_seconds() <= gap_limit
             and elapsed >= health.settings["idle_limit"] * 3600):
         alerts.warn(db, idle_key, health.stamp(now), health.stamp(start),
                     f"Показания не меняются · {name}\n{before[2]} л с {start:%d.%m.%Y %H:%M} МСК.\n"

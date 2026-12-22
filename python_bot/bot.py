@@ -23,6 +23,8 @@ from telegram.request import HTTPXRequest
 
 if __package__:
     from . import health
+    from .away import Away
+    from .away_menu import AwayMenu
     from .health_menu import HealthMenu, ReadingMenu
     from .readings import get_water
     from .chart import annual_chart
@@ -30,6 +32,8 @@ if __package__:
     from .reminders import Reminders
 else:
     import health
+    from away import Away
+    from away_menu import AwayMenu
     from health_menu import HealthMenu, ReadingMenu
     from readings import get_water
     from chart import annual_chart
@@ -156,6 +160,8 @@ class WaterBot:
         self.reminders = Reminders(self, MOSCOW)
         self.pending_setting = None
         self.health = health.Health(self, lambda: local_now(), MOSCOW) if self.admin else None
+        self.away = Away(self) if self.admin else None
+        self.away_menu = AwayMenu(self) if self.admin else None
         self.health_menu = HealthMenu(self) if self.admin else None
         self.reading_menu = ReadingMenu(self) if self.admin else None
         self.admin_commands = ADMIN_COMMANDS.copy()
@@ -220,10 +226,10 @@ class WaterBot:
         text, keyboard = self.reminders.panel()
         return describe(self.admin_commands) + "\n\n" + text, keyboard
 
-    async def ask_setting(self, message, panel, key, text, cancel=None):
+    async def ask_setting(self, message, panel, key, text, cancel=None, hint="Пришлите число"):
         if cancel:
             markup = InlineKeyboardMarkup([[cancel]])
-            text += "\nПришлите число в течение 5 минут. Для выхода нажмите «Отмена» или /admin."
+            text += f"\n{hint} в течение 5 минут. Для выхода нажмите «Отмена» или /admin."
         else:
             markup = ForceReply()
             text += "\nОтветьте на это сообщение в течение 5 минут. Отмена — /admin."
@@ -239,7 +245,7 @@ class WaterBot:
         if message.reply_to_message:
             if message.reply_to_message.message_id != prompt:
                 return
-        elif panel not in (self.health_menu, self.reading_menu) or message.message_id <= prompt:
+        elif panel not in (self.health_menu, self.reading_menu, self.away_menu) or message.message_id <= prompt:
             return
         self.pending_setting = None
         if monotonic() >= expiry:
@@ -488,6 +494,9 @@ class WaterBot:
             self.confirm, pattern=r"^sent\|\d{4}-\d{2}\|(?:[01]|undo)$"))
         if self.admin:
             self.health.schedule(app.job_queue)
+            app.add_handler(CallbackQueryHandler(
+                self.away_menu.select,
+                pattern=r"^away\|(menu|back|cancel|(3|7|14|manual|date|status|stop)\|(0|[0-9a-f]{12}))$"))
             app.add_handler(CallbackQueryHandler(
                 self.reading_menu.select,
                 pattern=r"^readings\|(menu|back|cancel|drop\|(on|off)|(hour|day|idle)\|(on|off|limit))$"))
