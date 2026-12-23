@@ -20,6 +20,7 @@ NAMES = {1: "Холодная вода", 2: "Горячая вода"}
 WINDOWS = {"hour": timedelta(hours=2), "day": timedelta(days=1)}
 GROWTH_LABELS = {"hour": "Рост за 2 часа", "day": "Рост за сутки"}
 DEFAULT_LITRES = {"hour": 200, "day": 2000}
+GROWTH_SENSORS = {f"{period}{kind}" for period in WINDOWS for kind in NAMES}
 
 
 def apply_defaults(settings):
@@ -43,6 +44,9 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS reading_corrections (
             kind INTEGER NOT NULL, receipt_id INTEGER NOT NULL,
             PRIMARY KEY(kind, receipt_id)
+        );
+        CREATE TABLE IF NOT EXISTS reading_rechecks (
+            sensor TEXT PRIMARY KEY
         );
     """)
 
@@ -85,6 +89,13 @@ class RollingIncrease:
         crossed = above and not self.above
         self.above = above
         return self.points[0] if crossed else None
+
+    def current_start(self, now):
+        """Only compare samples still inside the window at settings recheck time."""
+        for start in self.points:
+            if now - start[0] <= self.period:
+                return start if self.points[-1][1] - start[1] >= self.limit else None
+        return None
 
 
 def describe(label, name, start, end, old, new):
@@ -159,6 +170,22 @@ def inspect_meter(db, health, kind, now):
         # A restore or removal of the cursor row invalidates the comparison.
         baseline(db, kind, cutoff)
         return
+    # Replay rebuilds 'above' with the new threshold, even if nobody was
+    # notified under the previous setting. Re-evaluate the live window once.
+    for key, window in windows.items():
+        sensor = f"{key}{kind}"
+        if db.execute("SELECT 1 FROM reading_rechecks WHERE sensor=?", (sensor,)).fetchone():
+            start = window.current_start(now)
+            if start:
+                changes[key] = describe(GROWTH_LABELS[key], name, start[0], parse_date(before[1]),
+                                        start[1], before[2])
+            else:
+                changes.pop(key, None)
+                # The last sample may still look above the limit on replay even
+                # though its starting point has expired. Keep the next rise armed.
+                if window.above:
+                    continue
+            db.execute("DELETE FROM reading_rechecks WHERE sensor=?", (sensor,))
     # Do not count time away, including samples replayed after a restart.
     away = db.execute("SELECT ended FROM away_state").fetchone()
     paused = away is not None and away[0] is None

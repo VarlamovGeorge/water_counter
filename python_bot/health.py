@@ -130,8 +130,17 @@ class Health:
             return
         with closing(self.service.permissions()) as db, db:
             db.execute("INSERT OR REPLACE INTO health_settings VALUES (?,?)", (key, value))
-            if not value:
+            growth = group in reading_checks.GROWTH_SENSORS
+            if not value or growth:
                 alerts.clear(db, group)
+            if growth:
+                # Persist the recheck with the setting, including across restarts
+                # and while a correction delays processing for this meter.
+                enabled = bool(value) if key == group else self.enabled(group)
+                if enabled:
+                    db.execute("INSERT OR IGNORE INTO reading_rechecks VALUES (?)", (group,))
+                else:
+                    db.execute("DELETE FROM reading_rechecks WHERE sensor=?", (group,))
         self.settings[key] = value
         if group == "cpu":
             self.hot_since = None

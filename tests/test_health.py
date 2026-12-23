@@ -333,6 +333,82 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([health.settings[k + "_limit"] for k in ("hour1", "hour2", "day1", "day2")],
                          [200, 310, 850, 900])
 
+    async def test_lowering_limit_rechecks_active_window_once_after_restart(self):
+        self.add_reading(1, 100)
+        self.add_reading(2, 100)
+        await self.check_readings()
+        self.now += timedelta(minutes=30)
+        for kind in (1, 2):
+            self.add_reading(kind, 250)
+        await self.check_readings()
+        self.send.assert_not_awaited()
+        self.service.health.save("hour1_limit", 100)
+        self.service = WaterBot(self.cfg)
+        await self.check_readings()
+        self.assertIn("Рост за 2 часа · Холодная вода", self.last())
+        self.assertIn("100 → 250", self.last())
+        self.assertNotIn("Горячая", self.last())
+        self.service.health.save("hour1_limit", 100)
+        for value in (330, 450):
+            self.now += timedelta(minutes=30)
+            self.add_reading(1, value)
+            await self.check_readings()
+        self.assertEqual(self.recipients(), [11, 22])
+
+    async def test_daily_limit_change_during_growth_with_new_reading(self):
+        for kind in (1, 2):
+            self.add_reading(kind, 100)
+        await self.check_readings()
+        self.now += timedelta(minutes=30)
+        self.add_reading(2, 250)
+        await self.check_readings()
+        self.service.health.save("day2_limit", 100)
+        self.service.health.save("hour2", 0)
+        self.now += timedelta(minutes=30)
+        self.add_reading(2, 330)
+        await self.check_readings()
+        self.assertIn("Рост за сутки · Горячая вода", self.last())
+        self.assertIn("100 → 330", self.last())
+        self.assertNotIn("Рост за 2 часа", self.last())
+        await self.check_readings()
+        self.assertEqual(self.recipients(), [11, 22])
+
+    async def test_limit_recheck_does_not_notify_for_expired_window_or_old_queue(self):
+        self.service.health.save("esp", 0)
+        self.add_reading(1, 100)
+        await self.check_readings()
+        self.now += timedelta(minutes=30)
+        self.add_reading(1, 350)
+        await self.service.health.check_esp(self.ctx)
+        self.service.health.save("hour1_limit", 500)
+        await self.check_readings()
+        self.send.assert_not_awaited()
+        self.service.health.save("hour1_limit", 100)
+        self.now += timedelta(minutes=91)
+        await self.check_readings()
+        self.send.assert_not_awaited()
+        self.now += timedelta(minutes=10)
+        self.add_reading(1, 450)
+        await self.check_readings()
+        self.assertIn("350 → 450", self.last())
+        self.assertEqual(self.recipients(), [11, 22])
+
+    async def test_limit_change_does_not_enable_disabled_meter(self):
+        self.add_reading(1, 100)
+        self.add_reading(2, 400)
+        await self.check_readings()
+        self.service.health.save("hour2", 0)
+        self.service.health.save("hour2_limit", 100)
+        self.now += timedelta(minutes=45)
+        self.add_reading(2, 500)
+        await self.check_readings()
+        self.send.assert_not_awaited()
+        self.service.health.save("hour2", 1)
+        await self.check_readings()
+        await self.check_readings()
+        self.assertEqual(self.recipients(), [11, 22])
+        self.assertIn("Рост за 2 часа · Горячая вода", self.last())
+
     async def test_each_meter_uses_its_own_growth_thresholds(self):
         for key, limit in (("hour1", 200), ("hour2", 300), ("day1", 900), ("day2", 700)):
             self.service.health.save(key + "_limit", limit)
