@@ -216,6 +216,7 @@ class AwayTests(unittest.IsolatedAsyncioTestCase):
         await self.tick()
         with closing(self.service.connect()) as db, db:
             db.execute("INSERT INTO WATER(DATE,TYPE,VALUE) VALUES ('2026-12-31T12:05:xx.000Z',1,900)")
+            db.execute("INSERT INTO WATER(DATE,TYPE,VALUE) VALUES ('2026-12-31T12:06:1.000Z',1,900)")
         self.add(2, 220, minutes=7)
         messages = await self.tick(8)
         self.assertCountEqual([m["chat_id"] for m in messages], [11, 22])

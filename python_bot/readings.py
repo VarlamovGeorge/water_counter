@@ -13,12 +13,15 @@ class Reading(NamedTuple):
 
 
 def parse_meter_date(date):
-    if not isinstance(date, str):
+    if not isinstance(date, str) or len(date) != 24:
         return None
     try:
-        return datetime.strptime(date, "%Y-%m-%dT%H:%M:%S.%fZ")
+        measured = datetime.fromisoformat(date[:-1])
     except ValueError:
         return None
+    # SQLite compares DATE as text. Require the exact width and literal Z
+    # produced by Node-RED so sorting and replay agree on the same instant.
+    return measured if measured.isoformat(timespec="milliseconds") + "Z" == date else None
 
 
 def sample_time(date, value):

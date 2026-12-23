@@ -47,6 +47,13 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(get_water(self.path, NOW)[0].value, 150)
         self.assertEqual(get_water(self.path, NOW, real_only=True)[0].value, 100)
 
+    def test_only_fixed_width_node_red_dates_can_become_latest_readings(self):
+        self.insert(('2026-01-31T11:00:00.000Z', 1, 100),
+                    ('2026-01-31T11:20:1.000Z', 1, 200),
+                    ('2026-01-31T11:30:00.0Z', 1, 300),
+                    ('2026-01-31T11:40:00.00000Z', 1, 400))
+        self.assertEqual(get_water(self.path, NOW)[0].value, 100)
+
     def test_cutoff_duplicate_timestamps_and_deltas(self):
         self.insert(
             ('2026-01-01T12:00:00.500Z', 1, 100),

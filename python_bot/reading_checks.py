@@ -121,7 +121,8 @@ def inspect_meter(db, health, kind, now):
         baseline(db, kind, cutoff)
         return
     # Rebuild both windows across restarts without sending alerts for processed samples.
-    lower = (parse_date(measured_at) - WINDOWS["day"]).isoformat(timespec="milliseconds") + "Z"
+    anchor = max(parse_date(measured_at), datetime.min + WINDOWS["day"])
+    lower = (anchor - WINDOWS["day"]).isoformat(timespec="milliseconds") + "Z"
     rows = db.execute(
         "SELECT w.ID, w.DATE, w.VALUE, c.receipt_id FROM readings.WATER AS w "
         "LEFT JOIN reading_corrections AS c ON c.kind=w.TYPE AND c.receipt_id=w.ID "

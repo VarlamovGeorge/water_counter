@@ -140,6 +140,16 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         await self.check_readings()
         self.assertEqual(self.recipients(), [11, 22])
 
+    async def test_earliest_possible_timestamp_does_not_break_window_replay(self):
+        self.service.health.save("esp", 0)
+        with closing(self.service.connect()) as db, db:
+            db.execute("INSERT INTO WATER(DATE, TYPE, VALUE) VALUES ('0001-01-01T00:00:00.000Z',1,10)")
+        await self.check_readings()
+        self.add_reading(1, 100)
+        self.add_reading(1, 300)
+        await self.check_readings()
+        self.assertIn("100 → 300", self.last())
+
     async def test_invalid_cursor_from_older_version_recovers(self):
         with closing(self.service.permissions()) as db, db:
             db.execute("INSERT INTO reading_progress VALUES (1,1,'bad','bad','bad',1)")
