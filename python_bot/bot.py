@@ -317,6 +317,40 @@ class WaterBot:
             """, (period, period))
             return [chat for chat, in rows if chat in allowed]
 
+    def help_overview(self, is_admin):
+        sections = [
+            "💧 Я слежу за расходом холодной и горячей воды.\n\n"
+            "После подписки доступны показания обоих счётчиков, расход за 7, 30, 90 или 365 дней "
+            "и график по месяцам за последний год. В чате также можно узнать свой ID.",
+            "🔔 Напомню передать показания и пришлю ссылку. "
+            "В чате можно подтвердить передачу или отменить подтверждение.",
+        ]
+        if self.health:
+            sections.append(
+                "⚠️ Предупрежу, если показания снизятся, резко вырастут или долго не будут меняться. "
+                "В режиме «Никого нет дома» сообщу о расходе воды в ваше отсутствие.")
+        if is_admin:
+            owner = ("🛠 Как администратор вы управляете доступом, видите подписки и настраиваете "
+                     "напоминания и предупреждения. Можно проверить связь со счётчиками, состояние "
+                     "Raspberry Pi и бота. На время отъезда включите режим «Никого нет дома», "
+                     "а по возвращении получите отчёт.")
+            if self.corrections:
+                owner += " Показания обоих счётчиков можно исправить прямо в чате."
+            sections.append(owner)
+        return "\n\n".join(sections)
+
+    def command_list(self, is_admin):
+        text = describe(COMMANDS)
+        if is_admin:
+            text += "\n\nАдминистрирование\n" + describe(self.admin_commands)
+        return text
+
+    async def send_help_commands(self, context):
+        chat = context.job.chat_id
+        if chat in self.allowed():
+            is_admin = context.job.data and chat == self.admin
+            await context.bot.send_message(chat_id=chat, text=self.command_list(is_admin), reply_markup=MENU)
+
     async def command(self, update, context):
         message = update.effective_message
         chat = update.effective_chat.id
@@ -339,11 +373,13 @@ class WaterBot:
         if chat not in self.allowed():
             await message.reply_text(DENIED)
             return
-        if cmd in ("/help", "/start"):
-            help_text = describe(COMMANDS)
-            if is_admin:
-                help_text += "\n\nАдминистрирование\n" + describe(self.admin_commands)
-            await message.reply_text(help_text, reply_markup=MENU)
+        if cmd == "/help":
+            await message.reply_text(self.help_overview(is_admin))
+            context.job_queue.run_once(self.send_help_commands, when=3, chat_id=chat, data=is_admin,
+                                       job_kwargs={"misfire_grace_time": 30})
+            return
+        if cmd == "/start":
+            await message.reply_text(self.command_list(is_admin), reply_markup=MENU)
             return
         if cmd == "/subscribe":
             with closing(self.connect()) as db, db:
