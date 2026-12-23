@@ -653,6 +653,48 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         await self.disk(1, total=5)
         self.assertIn("Критически", self.last())
 
+    async def test_disk_critical_rearms_before_full_recovery_across_restart(self):
+        for free in (9, 1, 6):
+            await self.disk(free)
+        self.assertEqual(self.send.await_count, 2)
+        self.service = WaterBot(self.cfg)
+        for free in (1, 1):
+            await self.disk(free)
+        self.assertEqual(self.send.await_count, 3)
+        self.assertIn("Критически", self.last())
+        self.assertNotIn("Повторное", self.last())
+        await self.disk(2)
+        self.assertEqual(self.send.await_count, 3)
+        await self.disk(1)
+        self.assertEqual(self.send.await_count, 4)
+        await self.disk(16)
+        self.assertEqual(self.send.await_count, 5)
+        self.assertIn("🟢", self.last())
+
+    async def test_disk_downgrade_keeps_repeat_schedule(self):
+        await self.disk(1)
+        self.now += timedelta(hours=23)
+        await self.disk(6)
+        self.send.assert_awaited_once()
+        self.now += timedelta(hours=1)
+        await self.disk(6)
+        self.assertEqual(self.send.await_count, 2)
+        self.assertIn("Повторное", self.last())
+        self.assertNotIn("Критически", self.last())
+
+    async def test_disk_downgrade_replaces_unsent_critical_alert(self):
+        self.send.side_effect = TimedOut()
+        with self.assertLogs(level="WARNING"):
+            await self.disk(1)
+        self.send.side_effect = None
+        await self.disk(6)
+        self.assertIn("Заканчивается место", self.last())
+        self.assertIn("(6%)", self.last())
+        self.assertNotIn("Критически", self.last())
+        await self.disk(1)
+        self.assertIn("Критически", self.last())
+        self.assertEqual(self.send.await_count, 3)
+
     async def test_startup_first_boot_reboot_restart_and_cooldown(self):
         await self.start("first")
         self.send.assert_not_awaited()

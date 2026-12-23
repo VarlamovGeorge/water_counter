@@ -70,6 +70,12 @@ def incident(db, sensor):
 
 def warn(db, sensor, now, since, text, repeat, severity=1):
     previous = incident(db, sensor)
+    if previous and severity < previous.severity:
+        # Rearm escalation without starting a new incident or resetting its cooldown.
+        db.execute("UPDATE health_incidents SET severity=? WHERE sensor=?", (severity, sensor))
+        if db.execute("SELECT 1 FROM health_pending WHERE sensor=?", (sensor,)).fetchone():
+            enqueue(db, sensor, "🔴 " + text, now)
+            return
     if not previous:
         db.execute("INSERT INTO health_incidents(sensor, since, severity) VALUES (?,?,?)",
                    (sensor, since, severity))
