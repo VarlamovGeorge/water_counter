@@ -112,7 +112,8 @@ def queue(db, kind, chat, text):
 class Away:
     def __init__(self, service):
         self.service = service
-        with closing(self.connect()) as db:
+        self.sending_summaries = set()
+        with closing(self.connect()) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS away_state (
                     id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL,
@@ -126,7 +127,16 @@ class Away:
                 CREATE TABLE IF NOT EXISTS away_outbox (
                     kind INTEGER, chat INTEGER, text TEXT, sent TEXT, PRIMARY KEY(kind, chat)
                 );
+                CREATE TABLE IF NOT EXISTS away_summaries (
+                    token TEXT PRIMARY KEY, chat INTEGER NOT NULL, text TEXT NOT NULL
+                );
             """)
+            # Older versions shared kind=0 between activation and final reports.
+            legacy = db.execute("""SELECT token, chat, text FROM away_state CROSS JOIN away_outbox
+                                   WHERE ended IS NOT NULL AND kind=0 AND text IS NOT NULL""").fetchone()
+            if legacy:
+                db.execute("INSERT OR IGNORE INTO away_summaries VALUES (?,?,?)", tuple(legacy))
+                db.execute("DELETE FROM away_outbox WHERE kind=0 AND chat=?", (legacy["chat"],))
 
     def connect(self):
         db = self.service.permissions()
@@ -248,21 +258,49 @@ class Away:
                 alerts.clear(db, "idle")
                 db.execute("DELETE FROM away_outbox WHERE kind=0 OR chat=?", (self.service.admin,))
                 summary = describe(state(db), lines, parse_date(cutoff), limit)
+                db.execute("INSERT INTO away_summaries VALUES (?,?,?)",
+                           (token(row), self.service.admin, summary))
                 if stop:
                     return summary
-                queue(db, 0, self.service.admin, summary)
             elif not row["ready"] and all(line["samples"] for line in lines):
                 db.execute("UPDATE away_state SET ready=1")
                 queue(db, 0, self.service.admin, describe(state(db), lines, now, limit))
 
-    def retry_summary(self, key, text):
-        with closing(self.connect()) as db, db:
-            row = state(db)
-            if not active(row) and token(row) == key:
-                queue(db, 0, self.service.admin, text)
+    async def deliver_summary(self, key, send):
+        # A manual reply and the scheduled dispatcher can overlap during a network wait.
+        if key in self.sending_summaries:
+            return
+        with closing(self.connect()) as db:
+            item = db.execute("SELECT text FROM away_summaries WHERE token=? AND chat=?",
+                              (key, self.service.admin)).fetchone()
+        if not item:
+            return
+        self.sending_summaries.add(key)
+        try:
+            try:
+                await send(item["text"])
+            except Forbidden:
+                logging.warning("Away summary declined by Telegram")
+            except TelegramError as exc:
+                logging.warning("Away summary deferred: %s", type(exc).__name__)
+                return
+            with closing(self.connect()) as db, db:
+                db.execute("DELETE FROM away_summaries WHERE token=?", (key,))
+        finally:
+            self.sending_summaries.discard(key)
 
     async def tick(self, bot):
         self.process()
+
+        async def send_summary(text):
+            await bot.send_message(chat_id=self.service.admin, text=text, reply_markup=None)
+
+        with closing(self.connect()) as db:
+            summaries = db.execute("SELECT token FROM away_summaries WHERE chat=? ORDER BY rowid",
+                                   (self.service.admin,)).fetchall()
+        for summary in summaries:
+            await self.deliver_summary(summary["token"], send_summary)
+
         with closing(self.connect()) as db:
             row = state(db)
             pending = db.execute("SELECT * FROM away_outbox WHERE text IS NOT NULL ORDER BY kind").fetchall()

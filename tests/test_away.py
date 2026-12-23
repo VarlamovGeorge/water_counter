@@ -289,6 +289,81 @@ class AwayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("не зарегистрирован", summary["text"])
         self.assertFalse(await self.tick())
 
+    async def test_offline_summaries_survive_reactivation_and_restart(self):
+        self.send.side_effect = TimedOut()
+        expected = []
+        key = "0"
+        for value in (100, 200):
+            self.service.away.start(key, self.now + timedelta(minutes=5))
+            self.add(1, value)
+            with self.assertLogs(level="WARNING"):
+                attempts = await self.tick(5)
+            self.assertEqual([m["text"] for m in attempts[:-1]], expected)
+            self.assertIn(f"показание {value} л", attempts[-1]["text"])
+            expected.append(attempts[-1]["text"])
+            key, _ = self.service.away.snapshot()
+        self.service.away.start(key, None)
+        self.add(1, 300)
+        self.add(2, 400)
+        self.service = WaterBot(self.cfg)
+        self.send.side_effect = None
+        first, second, ready = await self.tick()
+        self.assertEqual([first["text"], second["text"]], expected)
+        for report in (first, second):
+            self.assertEqual(report["chat_id"], 11)
+            self.assertIsNone(report["reply_markup"])
+        self.assertIn("активирован", ready["text"])
+        self.assertIsNotNone(ready["reply_markup"])
+        self.assertTrue(self.service.away.enabled())
+        self.service = WaterBot(self.cfg)
+        self.assertFalse(await self.tick())
+
+    async def test_manual_summary_in_flight_is_not_resent_by_dispatcher(self):
+        self.service.away.start("0", None)
+        key, _ = self.service.away.snapshot()
+
+        async def slow_reply(text):
+            self.assertIn("отключён", text)
+            self.service.away.start(key, None)
+            self.assertFalse(await self.tick())
+
+        query = SimpleNamespace(data="away|stop|" + key, from_user=SimpleNamespace(id=11),
+                                message=SimpleNamespace(reply_text=AsyncMock(side_effect=slow_reply)),
+                                answer=AsyncMock())
+        update = SimpleNamespace(effective_chat=SimpleNamespace(id=11), callback_query=query)
+        await self.service.away_menu.select(update, self.ctx)
+        query.message.reply_text.assert_awaited_once()
+        self.assertTrue(self.service.away.enabled())
+        self.assertFalse(await self.tick())
+
+    async def test_legacy_summary_migrates_once_before_new_activation(self):
+        self.service.away.start("0", None)
+        key, _ = self.service.away.snapshot()
+        with closing(self.service.permissions()) as db, db:
+            db.execute("UPDATE away_state SET ended=?", (timestamp(self.now),))
+            db.execute("INSERT INTO away_outbox(kind,chat,text) VALUES (0,11,'Старый итог')")
+        self.service = WaterBot(self.cfg)
+        self.service.away.start(key, None)
+        self.service = WaterBot(self.cfg)
+        report, = await self.tick()
+        self.assertEqual(report["text"], "Старый итог")
+        self.assertIsNone(report["reply_markup"])
+        self.assertFalse(await self.tick())
+
+    async def test_restart_keeps_activation_separate_and_summary_private(self):
+        self.service.away.start("0", None)
+        self.add(1, 100)
+        self.add(2, 200)
+        self.service.away.process()
+        self.service = WaterBot(self.cfg)
+        ready, = await self.tick()
+        self.assertIsNotNone(ready["reply_markup"])
+        key, _ = self.service.away.snapshot()
+        self.service.away.process(stop=key)
+        self.cfg.ADMIN_CHAT_ID = 33
+        self.service = WaterBot(self.cfg)
+        self.assertFalse(await self.tick())
+
     async def test_idle_only_paused_and_clock_restarted(self):
         health = self.service.health
         health.save("idle_limit", 1)

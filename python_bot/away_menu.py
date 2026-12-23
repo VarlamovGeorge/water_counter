@@ -4,7 +4,6 @@ from datetime import datetime, timedelta
 import sqlite3
 
 from telegram import InlineKeyboardMarkup
-from telegram.error import TelegramError
 
 if __package__:
     from .away import THRESHOLD, TITLE, button, controls
@@ -68,12 +67,9 @@ class AwayMenu:
                 await query.message.reply_text(status, reply_markup=controls(key, owner))
                 return
             if action == "stop":
-                summary = self.away.process(stop=args[0])
+                self.away.process(stop=args[0])
                 await acknowledge(query)
-                try:
-                    await query.message.reply_text(summary)
-                except TelegramError:
-                    self.away.retry_summary(args[0], summary)
+                await self.away.deliver_summary(args[0], query.message.reply_text)
                 return
             if action == "date":
                 key, status = self.away.snapshot()
